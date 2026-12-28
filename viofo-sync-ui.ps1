@@ -10,8 +10,9 @@
       -Action Check         "Check setup" window: plain-English checklist
       -Action OpenFootage   Open the footage folder in File Explorer
       -Action OpenLog       Open the sync log in Notepad
-      -Action OpenSettings  Open the settings file in Notepad
+      -Action OpenSettings  Settings window
       -Action SyncNow       Start a sync now
+      -Action Incident      "Save as incident" window for -File (from Explorer's right-click menu)
       -Action SelfTest      Build both windows with sample data without showing
                             them (used by the automated tests on Windows)
 
@@ -20,9 +21,12 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Check', 'OpenFootage', 'OpenLog', 'OpenSettings', 'SyncNow', 'SelfTest')]
-    [string]$Action = 'Status'
+    [ValidateSet('Status', 'Check', 'OpenFootage', 'OpenLog', 'OpenSettings', 'SyncNow', 'Incident', 'SelfTest')]
+    [string]$Action = 'Status',
+    [string[]]$File = @(),
+    [string]$ScreenshotDir      # -Action SelfTest: also save pictures of the windows here
 )
+$script:ScreenshotDir = $ScreenshotDir
 
 $ErrorActionPreference = 'Stop'
 $script:SelfTest = ($Action -eq 'SelfTest')
@@ -41,6 +45,19 @@ if (-not (Test-Path -LiteralPath $PsExe)) { $PsExe = (Get-Process -Id $PID).Path
 $FontMain  = New-Object System.Drawing.Font('Segoe UI', 10)
 $FontBold  = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
 $FontTitle = New-Object System.Drawing.Font('Segoe UI Semibold', 13)
+$FontHeader = New-Object System.Drawing.Font('Segoe UI Semibold', 16)
+$FontStrong = New-Object System.Drawing.Font('Segoe UI Semibold', 10.5)
+$FontSmall  = New-Object System.Drawing.Font('Segoe UI', 9)
+# Windows 11-style palette: light backdrop, white cards, blue accent.
+$Backdrop    = [System.Drawing.Color]::FromArgb(243, 243, 243)
+$Surface     = [System.Drawing.Color]::White
+$CardBorder  = [System.Drawing.Color]::FromArgb(229, 229, 229)
+$TrackColor  = [System.Drawing.Color]::FromArgb(225, 225, 225)
+$Accent      = [System.Drawing.Color]::FromArgb(0, 103, 192)
+$AccentHover = [System.Drawing.Color]::FromArgb(0, 90, 168)
+$TextMain    = [System.Drawing.Color]::FromArgb(27, 27, 27)
+$TextMuted   = [System.Drawing.Color]::FromArgb(96, 96, 96)
+$Dot         = " $([char]0x00B7) "
 $Green  = [System.Drawing.Color]::FromArgb(16, 124, 16)
 $Orange = [System.Drawing.Color]::FromArgb(176, 96, 0)
 $Red    = [System.Drawing.Color]::FromArgb(196, 43, 28)
@@ -64,6 +81,18 @@ function Format-Size($Bytes) {
 function Format-Rate($BytesPerSecond) {
     if ($null -eq $BytesPerSecond -or $BytesPerSecond -le 0) { return $null }
     return ('{0:N1} MB/s' -f ($BytesPerSecond / 1MB))
+}
+
+function Format-Duration([double]$Seconds) {
+    if ($Seconds -lt 1) { return 'under a second' }
+    if ($Seconds -lt 60) { return ('{0} s' -f [int][Math]::Ceiling($Seconds)) }
+    $m = [int][Math]::Ceiling($Seconds / 60)
+    if ($m -lt 60) { return ('{0} min' -f $m) }
+    $h = [int][Math]::Floor($m / 60)
+    $rest = $m - 60 * $h
+    if ($h -ge 24) { return ('{0} days' -f [Math]::Round($h / 24.0, 1)) }
+    if ($rest -eq 0) { return ('{0} h' -f $h) }
+    return ('{0} h {1} min' -f $h, $rest)
 }
 
 function Format-When($IsoTime) {
@@ -129,15 +158,81 @@ function Set-FormIcon($Form) {
     }
 }
 
-function New-Button([string]$Text, [scriptblock]$OnClick) {
+function New-Button([string]$Text, [scriptblock]$OnClick, [switch]$Primary) {
     $b = New-Object System.Windows.Forms.Button
     $b.Text = $Text
     $b.AutoSize = $true
     $b.Font = $FontMain
+    $b.FlatStyle = 'Flat'
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
     $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 8)
-    $b.Padding = New-Object System.Windows.Forms.Padding(6, 2, 6, 2)
+    $b.Padding = New-Object System.Windows.Forms.Padding(12, 5, 12, 5)
+    if ($Primary) {
+        $b.BackColor = $Accent
+        $b.ForeColor = [System.Drawing.Color]::White
+        $b.FlatAppearance.BorderSize = 0
+        $b.FlatAppearance.MouseOverBackColor = $AccentHover
+        $b.Add_EnabledChanged({
+            param($s, $e)
+            if ($s.Enabled) { $s.BackColor = $Accent } else { $s.BackColor = [System.Drawing.Color]::FromArgb(160, 190, 222) }
+        })
+    } else {
+        $b.BackColor = $Surface
+        $b.ForeColor = $TextMain
+        $b.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(208, 208, 208)
+        $b.FlatAppearance.BorderSize = 1
+        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(246, 246, 246)
+    }
     $b.Add_Click($OnClick)
     return $b
+}
+
+# A white "card" with a hairline border; rows are added with Add-CardRow.
+function New-Card {
+    $c = New-Object System.Windows.Forms.TableLayoutPanel
+    $c.BackColor = $Surface
+    $c.AutoSize = $true
+    $c.AutoSizeMode = 'GrowAndShrink'
+    $c.Dock = 'Fill'
+    $c.ColumnCount = 1
+    [void]$c.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    $c.Padding = New-Object System.Windows.Forms.Padding(18, 14, 18, 14)
+    $c.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 12)
+    $c.Add_Paint({
+        param($s, $e)
+        $pen = New-Object System.Drawing.Pen($CardBorder)
+        $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
+        $pen.Dispose()
+    })
+    return $c
+}
+
+function Add-CardRow($Card, $Control) {
+    $Card.RowCount++
+    [void]$Card.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+    $Card.Controls.Add($Control, 0, $Card.RowCount - 1)
+}
+
+# Draws a window to a PNG without needing anyone to look at the screen (used
+# by the self-test on GitHub's Windows machines to check the design).
+function Save-FormImage($Form, [string]$Path, [scriptblock]$BeforeDraw = $null) {
+    try {
+        $Form.StartPosition = 'Manual'
+        $Form.Location = New-Object System.Drawing.Point(-4000, -4000)
+        $Form.ShowInTaskbar = $false
+        $Form.Show()
+        [System.Windows.Forms.Application]::DoEvents()
+        if ($BeforeDraw) { & $BeforeDraw }
+        $Form.PerformLayout()
+        [System.Windows.Forms.Application]::DoEvents()
+        $bmp = New-Object System.Drawing.Bitmap($Form.Width, $Form.Height)
+        $Form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $Form.Width, $Form.Height)))
+        $bmp.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+        $Form.Hide()
+    } catch {
+        Write-Output "NOTE could not save $Path : $($_.Exception.Message)"
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -160,7 +255,7 @@ function Invoke-OpenLog {
     Start-Process notepad.exe -ArgumentList ('"{0}"' -f $LogFile)
 }
 
-function Invoke-OpenSettings {
+function Invoke-OpenSettingsFile {
     if (-not (Test-Path -LiteralPath $ConfigFile)) { Show-Message 'VIOFO Sync is not set up yet. Run Install first.' 'Warning'; return }
     Start-Process notepad.exe -ArgumentList ('"{0}"' -f $ConfigFile)
 }
@@ -172,6 +267,7 @@ function Invoke-OpenSettings {
 function Show-CheckWindow($Owner = $null) {
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'VIOFO Sync - Check setup'
+    $form.BackColor = $Surface
     $form.Size = New-Object System.Drawing.Size(640, 520)
     $form.MinimumSize = New-Object System.Drawing.Size(480, 360)
     $form.StartPosition = 'CenterScreen'
@@ -256,6 +352,7 @@ function Show-CheckWindow($Owner = $null) {
     if ($script:SelfTest) {
         & $render $script:SampleCheck
         $out = $box.Text
+        if ($script:ScreenshotDir) { Save-FormImage $form (Join-Path $script:ScreenshotDir 'check-setup-window.png') }
         $form.Dispose()
         return $out
     }
@@ -264,8 +361,676 @@ function Show-CheckWindow($Owner = $null) {
 }
 
 # ---------------------------------------------------------------------------
+# Settings file helpers
+# ---------------------------------------------------------------------------
+
+# Writes a settings hashtable as a .psd1 file that Import-PowerShellDataFile
+# can read. Only plain values are written: strings, numbers, booleans, arrays.
+function ConvertTo-Psd1Text($Settings) {
+    $order = @('CamIP', 'CamPort', 'DestDir', 'FolderLayout', 'MaxFolderGB', 'MaxAgeDays', 'MinFreeGB', 'TargetFreeGB',
+               'IncidentDir', 'StaleDays', 'NotifyCopied', 'NotifyIncomplete', 'NotifyStale', 'CheckForUpdates',
+               'PruneExtensions', 'DownloadExtensions', 'MaxFileGB', 'ReserveGB', 'VerifyNewest')
+    $keys = @($order | Where-Object { $Settings.ContainsKey($_) }) + @($Settings.Keys | Where-Object { $order -notcontains $_ } | Sort-Object)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('# VIOFO Sync settings. Edited by the Settings window; see config.example.psd1')
+    $lines.Add('# in the program folder for what each setting does.')
+    $lines.Add('@{')
+    foreach ($k in $keys) {
+        $v = $Settings[$k]
+        if ($k -notmatch '^[A-Za-z][A-Za-z0-9]*$') { continue }
+        $lines.Add(('    {0} = {1}' -f $k.PadRight(18), (ConvertTo-Psd1Value $v)))
+    }
+    $lines.Add('}')
+    return ($lines -join "`r`n") + "`r`n"
+}
+
+function ConvertTo-Psd1Value($Value) {
+    if ($null -eq $Value) { return "''" }
+    if ($Value -is [bool]) { if ($Value) { return '$true' } else { return '$false' } }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [decimal]) { return ([string]$Value) }
+    if ($Value -is [double] -or $Value -is [single]) { return $Value.ToString([Globalization.CultureInfo]::InvariantCulture) }
+    if ($Value -is [array]) { return '@(' + ((@($Value) | ForEach-Object { ConvertTo-Psd1Value $_ }) -join ', ') + ')' }
+    return "'" + ([string]$Value -replace "'", "''") + "'"
+}
+
+function Save-Settings($Settings, [string]$Path) {
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $tmp = "$Path.tmp"
+    Set-Content -LiteralPath $tmp -Value (ConvertTo-Psd1Text $Settings) -Encoding UTF8 -NoNewline
+    $null = Import-PowerShellDataFile -LiteralPath $tmp    # refuses to save anything unreadable
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
+function Test-FolderChoice([string]$Path) {
+    if (-not $Path) { return 'Choose a folder.' }
+    if (-not [IO.Path]::IsPathRooted($Path)) { return 'Use a full folder path, like D:\Dashcam.' }
+    if ([IO.Path]::GetPathRoot($Path).TrimEnd('\') -eq $Path.TrimEnd('\')) { return 'Choose a folder, not a whole drive.' }
+    return $null
+}
+
+function Select-FolderDialog($Owner, [string]$Initial, [string]$Description) {
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = $Description
+    $dlg.ShowNewFolderButton = $true
+    $start = $Initial
+    while ($start -and -not (Test-Path -LiteralPath $start)) { $start = Split-Path -Parent $start }
+    if ($start) { $dlg.SelectedPath = $start }
+    if ($dlg.ShowDialog($Owner) -eq [System.Windows.Forms.DialogResult]::OK) { return $dlg.SelectedPath }
+    return $null
+}
+
+function Get-DefaultIncidentDir {
+    return (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Dashcam incidents')
+}
+
+# ---------------------------------------------------------------------------
+# Settings window
+# ---------------------------------------------------------------------------
+
+function Show-SettingsWindow($Owner = $null, $ConfigOverride = $null, [string]$SavePath = $ConfigFile) {
+    $cfg = $ConfigOverride
+    if (-not $cfg) { $cfg = Get-Config }
+    if (-not $cfg) { Show-Message 'VIOFO Sync is not set up yet. Run Install first.' 'Warning'; return }
+    $settings = @{}
+    foreach ($k in $cfg.Keys) { $settings[$k] = $cfg[$k] }
+    $get = { param($k, $d) if ($settings.ContainsKey($k) -and $null -ne $settings[$k] -and "$($settings[$k])" -ne '') { $settings[$k] } else { $d } }
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'VIOFO Sync - Settings'
+    $form.BackColor = $Surface
+    $form.Size = New-Object System.Drawing.Size(640, 720)
+    $form.MinimumSize = New-Object System.Drawing.Size(600, 600)
+    $form.StartPosition = 'CenterScreen'
+    $form.Font = $FontMain
+    $form.AutoScroll = $true
+    Set-FormIcon $form
+
+    $grid = New-Object System.Windows.Forms.TableLayoutPanel
+    $grid.Dock = 'Fill'
+    $grid.AutoScroll = $true
+    $grid.ColumnCount = 2
+    $grid.Padding = New-Object System.Windows.Forms.Padding(16, 12, 16, 4)
+    [void]$grid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+    [void]$grid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+
+    $addRow = {
+        param($label, $control)
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $label
+        $l.Font = $FontBold
+        $l.AutoSize = $true
+        $l.Margin = New-Object System.Windows.Forms.Padding(0, 8, 16, 4)
+        $grid.RowCount++
+        [void]$grid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+        $grid.Controls.Add($l, 0, $grid.RowCount - 1)
+        $grid.Controls.Add($control, 1, $grid.RowCount - 1)
+    }
+    $newFlow = {
+        $f = New-Object System.Windows.Forms.FlowLayoutPanel
+        $f.AutoSize = $true
+        $f.WrapContents = $true
+        $f.Dock = 'Fill'
+        $f.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 4)
+        $f
+    }
+    $newText = {
+        param($text, $width)
+        $t = New-Object System.Windows.Forms.TextBox
+        $t.Text = [string]$text
+        $t.Width = $width
+        $t
+    }
+    $newNumber = {
+        param($value, $max, $decimals)
+        $n = New-Object System.Windows.Forms.NumericUpDown
+        $n.Minimum = 0
+        $n.Maximum = $max
+        $n.DecimalPlaces = $decimals
+        $n.Width = 90
+        $n.Value = [decimal][Math]::Min([double]$max, [Math]::Max(0, [double]$value))
+        $n
+    }
+    $newNote = {
+        param($text)
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $text
+        $l.AutoSize = $true
+        $l.ForeColor = $Gray
+        $l.Margin = New-Object System.Windows.Forms.Padding(4, 6, 8, 0)
+        $l
+    }
+
+    # Camera
+    $camFlow = & $newFlow
+    $camText = & $newText (& $get 'CamIP' '') 160
+    $findButton = New-Button 'Find camera' {}
+    $findNote = & $newNote ''
+    $camFlow.Controls.AddRange(@($camText, $findButton, $findNote))
+    & $addRow 'Camera address' $camFlow
+
+    # Footage folder
+    $destFlow = & $newFlow
+    $destText = & $newText (& $get 'DestDir' '') 340
+    $destBrowse = New-Button 'Browse...' {
+        $p = Select-FolderDialog $form $destText.Text 'Choose the folder for your dashcam footage.'
+        if ($p) { $destText.Text = $p }
+    }
+    $destFlow.Controls.AddRange(@($destText, $destBrowse))
+    & $addRow 'Footage folder' $destFlow
+
+    # Layout
+    $layoutFlow = & $newFlow
+    $layoutFlow.FlowDirection = 'TopDown'
+    $byDate = New-Object System.Windows.Forms.RadioButton
+    $byDate.Text = 'By date: 2026-12-28\Driving, Parking, Locked, Photos'
+    $byDate.AutoSize = $true
+    $byCamera = New-Object System.Windows.Forms.RadioButton
+    $byCamera.Text = "Camera's layout: Movie, Movie\RO, Movie\Parking, Photo"
+    $byCamera.AutoSize = $true
+    $oldLayout = [string](& $get 'FolderLayout' 'Camera')
+    if ($oldLayout -eq 'ByDate') { $byDate.Checked = $true } else { $byCamera.Checked = $true }
+    $layoutFlow.Controls.AddRange(@($byDate, $byCamera))
+    & $addRow 'Folder layout' $layoutFlow
+
+    # Limits
+    $sizeFlow = & $newFlow
+    $maxGb = & $newNumber (& $get 'MaxFolderGB' 0) 100000 0
+    $sizeFlow.Controls.AddRange(@($maxGb, (& $newNote 'GB maximum for the footage folder (0 = no limit)')))
+    & $addRow 'Size limit' $sizeFlow
+    $ageFlow = & $newFlow
+    $maxAge = & $newNumber (& $get 'MaxAgeDays' 0) 3650 0
+    $ageFlow.Controls.AddRange(@($maxAge, (& $newNote 'days - delete older clips (0 = keep until the size limit)')))
+    & $addRow 'Age limit' $ageFlow
+    $freeFlow = & $newFlow
+    $minFree = & $newNumber (& $get 'MinFreeGB' 20) 100000 0
+    $freeFlow.Controls.AddRange(@($minFree, (& $newNote 'GB free space to always leave on that drive (0 = off)')))
+    & $addRow 'Free space' $freeFlow
+    & $addRow '' (& $newNote 'Locked (emergency) clips and saved incidents are never deleted.')
+
+    # Incidents
+    $incFlow = & $newFlow
+    $incText = & $newText (& $get 'IncidentDir' (Get-DefaultIncidentDir)) 340
+    $incBrowse = New-Button 'Browse...' {
+        $p = Select-FolderDialog $form $incText.Text 'Choose where saved incidents go.'
+        if ($p) { $incText.Text = $p }
+    }
+    $incFlow.Controls.AddRange(@($incText, $incBrowse))
+    & $addRow 'Incidents folder' $incFlow
+
+    # Notifications
+    $noteFlow = & $newFlow
+    $noteFlow.FlowDirection = 'TopDown'
+    $nCopied = New-Object System.Windows.Forms.CheckBox
+    $nCopied.Text = 'When clips are copied'
+    $nCopied.AutoSize = $true
+    $nCopied.Checked = [bool](& $get 'NotifyCopied' $true)
+    $nIncomplete = New-Object System.Windows.Forms.CheckBox
+    $nIncomplete.Text = 'When a sync is cut short with clips still waiting'
+    $nIncomplete.AutoSize = $true
+    $nIncomplete.Checked = [bool](& $get 'NotifyIncomplete' $true)
+    $staleFlow = & $newFlow
+    $nStale = New-Object System.Windows.Forms.CheckBox
+    $nStale.Text = 'When nothing new arrives for'
+    $nStale.AutoSize = $true
+    $nStale.Checked = [bool](& $get 'NotifyStale' $true)
+    $staleDays = & $newNumber (& $get 'StaleDays' 5) 365 0
+    $staleDays.Minimum = 1
+    $staleFlow.Controls.AddRange(@($nStale, $staleDays, (& $newNote 'days')))
+    $noteFlow.Controls.AddRange(@($nCopied, $nIncomplete, $staleFlow))
+    & $addRow 'Notifications' $noteFlow
+
+    # Updates
+    $updates = New-Object System.Windows.Forms.CheckBox
+    $updates.Text = "Check once a week for a new version (reads this project's GitHub releases; never downloads or installs anything itself)"
+    $updates.AutoSize = $true
+    $updates.MaximumSize = New-Object System.Drawing.Size(420, 0)
+    $updates.Checked = [bool](& $get 'CheckForUpdates' $false)
+    & $addRow 'Updates' $updates
+
+    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+    $buttons.Dock = 'Bottom'
+    $buttons.AutoSize = $true
+    $buttons.Padding = New-Object System.Windows.Forms.Padding(16, 8, 16, 8)
+
+    $form.Controls.Add($grid)
+    $form.Controls.Add($buttons)
+
+    $findButton.Add_Click({
+        $findButton.Enabled = $false
+        $findNote.ForeColor = $Gray
+        $findNote.Text = 'Searching your network (about 10 seconds)...'
+        $scan = @('-FindCamera')
+        if ($camText.Text -match '^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$') { $scan += @('-ScanPrefix', $Matches[1]) }
+        Start-Engine $scan {
+            param($text)
+            $res = ConvertFrom-EngineJson $text
+            $found = @()
+            if ($res -and $res.PSObject.Properties['Found']) { $found = @($res.Found) }
+            if ($found.Count -eq 0) {
+                $findNote.ForeColor = $Orange
+                $findNote.Text = "No camera found. Is the engine running and Station Mode on? A camera on a separate network can't be searched for - type its address."
+            } else {
+                $camText.Text = $found[0].IP
+                $findNote.ForeColor = $Green
+                if ($found.Count -eq 1) { $findNote.Text = "Found a VIOFO camera at $($found[0].IP)." }
+                else { $findNote.Text = ('Found {0} cameras: {1}. Using the first.' -f $found.Count, (($found | ForEach-Object { $_.IP }) -join ', ')) }
+            }
+            $findButton.Enabled = $true
+        }
+    })
+
+    $saveButton = New-Button -Primary 'Save' {
+        $ip = $camText.Text.Trim()
+        if ($ip -notmatch '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$') { Show-Message 'The camera address should be four numbers, like 192.168.1.50.' 'Warning'; return }
+        $dest = $destText.Text.Trim()
+        $problem = Test-FolderChoice $dest
+        if ($problem) { Show-Message "Footage folder: $problem" 'Warning'; return }
+        $inc = $incText.Text.Trim()
+        $problem = Test-FolderChoice $inc
+        if ($problem) { Show-Message "Incidents folder: $problem" 'Warning'; return }
+        if ($dest -match 'OneDrive|Dropbox|Google Drive|iCloud') {
+            $a = [System.Windows.Forms.MessageBox]::Show("The footage folder looks like a cloud-synced folder. Old clips deleted here would also be deleted from the cloud.`n`nUse it anyway?", 'VIOFO Sync', 'YesNo', 'Warning')
+            if ($a -ne 'Yes') { return }
+        }
+        $oldDest = [string](& $get 'DestDir' '')
+        $settings['CamIP'] = $ip
+        $settings['DestDir'] = $dest
+        if ($byDate.Checked) { $settings['FolderLayout'] = 'ByDate' } else { $settings['FolderLayout'] = 'Camera' }
+        $settings['MaxFolderGB'] = [int]$maxGb.Value
+        $settings['MaxAgeDays'] = [int]$maxAge.Value
+        $mf = [int]$minFree.Value
+        $settings['MinFreeGB'] = $mf
+        if ($mf -eq 0) { $settings['TargetFreeGB'] = 0 } else { $settings['TargetFreeGB'] = $mf + [Math]::Max(5, [int]($mf * 0.2)) }
+        $settings['IncidentDir'] = $inc
+        $settings['NotifyCopied'] = [bool]$nCopied.Checked
+        $settings['NotifyIncomplete'] = [bool]$nIncomplete.Checked
+        $settings['NotifyStale'] = [bool]$nStale.Checked
+        $settings['StaleDays'] = [int]$staleDays.Value
+        $settings['CheckForUpdates'] = [bool]$updates.Checked
+        try { Save-Settings $settings $SavePath }
+        catch { Show-Message "Couldn't save the settings:`n$($_.Exception.Message)" 'Error'; return }
+
+        if ($oldDest -and $oldDest.TrimEnd('\') -ne $dest.TrimEnd('\')) {
+            Show-Message "Saved. New clips will go to:`n$dest`n`nTo keep your existing footage together, move it from the old folder while the car is away:`n$oldDest"
+        }
+        $movedToDate = ($oldLayout -ne 'ByDate') -and $byDate.Checked
+        $hasCameraFolders = (Test-Path -LiteralPath (Join-Path $dest 'Movie')) -or (Test-Path -LiteralPath (Join-Path $dest 'Photo'))
+        if ($movedToDate -and $hasCameraFolders) {
+            $a = [System.Windows.Forms.MessageBox]::Show("New clips will be filed by date.`n`nMove your existing footage (Movie, Movie\RO, Photo...) into date folders now? Locked clips go to each day's Locked folder. Nothing is deleted.", 'VIOFO Sync', 'YesNo', 'Question')
+            if ($a -eq 'Yes') {
+                $form.UseWaitCursor = $true
+                $out = & $PsExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Engine -Reorganize 2>&1 | Out-String
+                $form.UseWaitCursor = $false
+                $res = ConvertFrom-EngineJson $out
+                if ($res -and $res.PSObject.Properties['Moved']) {
+                    $msg = "Moved $($res.Moved) file(s) into date folders."
+                    if ($res.Skipped -gt 0) { $msg += " $($res.Skipped) file(s) were left where they were (see View log)." }
+                    Show-Message $msg
+                } elseif ($res -and $res.PSObject.Properties['Error']) {
+                    Show-Message $res.Error 'Warning'
+                } else {
+                    Show-Message "The move didn't finish (a sync may be running). Try again from Settings in a minute.`n`n$out" 'Warning'
+                }
+            }
+        }
+        $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $form.Close()
+    }
+    $cancelButton = New-Button 'Cancel' { $form.Close() }
+    $advancedButton = New-Button 'Edit settings file...' { Invoke-OpenSettingsFile }
+    $buttons.Controls.AddRange(@($saveButton, $cancelButton, $advancedButton))
+    $form.AcceptButton = $saveButton
+    $form.CancelButton = $cancelButton
+
+    if ($script:SelfTest) {
+        $out = @{
+            CamIP = $camText.Text; DestDir = $destText.Text; ByDate = $byDate.Checked; MaxGB = $maxGb.Value
+            MaxAge = $maxAge.Value; IncidentDir = $incText.Text; Updates = $updates.Checked; NotifyStale = $nStale.Checked
+        }
+        if ($script:ScreenshotDir) { Save-FormImage $form (Join-Path $script:ScreenshotDir 'settings-window.png') }
+        $form.Dispose()
+        return $out
+    }
+    if ($Owner) { [void]$form.ShowDialog($Owner) } else { [void]$form.ShowDialog() }
+}
+
+# ---------------------------------------------------------------------------
+# Save as incident
+# ---------------------------------------------------------------------------
+
+$IncidentMedia = @('.MP4', '.TS', '.JPG')
+$ClipNamePatternUI = '^(\d{4})_?(\d{2})(\d{2})_?(\d{2})(\d{2})(\d{2})'
+
+function Get-ClipTimeUI([string]$Name) {
+    if ($Name -match $ClipNamePatternUI) {
+        try {
+            return New-Object DateTime ([int]$Matches[1]), ([int]$Matches[2]), ([int]$Matches[3]),
+                                       ([int]$Matches[4]), ([int]$Matches[5]), ([int]$Matches[6])
+        } catch { }
+    }
+    return $null
+}
+
+function Get-SafeName([string]$Text) {
+    # Windows' rules, whatever system this runs on.
+    $bad = @([IO.Path]::GetInvalidFileNameChars()) + '<>:"/\|?*'.ToCharArray() + (0..31 | ForEach-Object { [char]$_ })
+    $clean = -join ($Text.ToCharArray() | ForEach-Object { if ($bad -contains $_) { '-' } else { $_ } })
+    $clean = $clean.Trim().Trim('.')
+    if ($clean.Length -gt 80) { $clean = $clean.Substring(0, 80).Trim() }
+    if (-not $clean) { $clean = 'Incident' }
+    return $clean
+}
+
+# Expands the clips chosen in Explorer: the other cameras' clips from the same
+# moment (front/rear/interior share the timestamp) and the clip just before
+# and after each one, from the same folder.
+function Get-IncidentFiles([string[]]$Paths, [bool]$OtherCameras, [bool]$Neighbours) {
+    $result = New-Object System.Collections.Generic.List[string]
+    $add = { param($p) if ($p -and -not $result.Contains($p)) { $result.Add($p) } }
+    foreach ($p in $Paths) {
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        $file = Get-Item -LiteralPath $p
+        & $add $file.FullName
+        if (-not ($file.Name -match $ClipNamePatternUI)) { continue }
+        $folder = @(Get-ChildItem -LiteralPath $file.DirectoryName -File -ErrorAction SilentlyContinue |
+                    Where-Object { $IncidentMedia -contains $_.Extension.ToUpperInvariant() -and $_.Name -match $ClipNamePatternUI })
+        $picked = @($file)
+        if ($Neighbours) {
+            $suffix = ''
+            if ($file.BaseName -match '([A-Za-z]+)$') { $suffix = $Matches[1] }
+            $same = @($folder | Where-Object { $_.Extension -eq $file.Extension -and ($_.BaseName -match "([A-Za-z]+)$") -and $Matches[1] -eq $suffix } |
+                      Sort-Object @{ Expression = { Get-ClipTimeUI $_.Name } }, Name)
+            $names = @($same | ForEach-Object { $_.Name })
+            $i = [Array]::IndexOf($names, $file.Name)
+            if ($i -gt 0) { $picked += $same[$i - 1] }
+            if ($i -ge 0 -and $i -lt $same.Count - 1) { $picked += $same[$i + 1] }
+        }
+        foreach ($c in $picked) {
+            & $add $c.FullName
+            if ($OtherCameras -and ($c.Name -match $ClipNamePatternUI)) {
+                $stamp = $Matches[0]
+                foreach ($o in $folder) { if ($o.Name.StartsWith($stamp)) { & $add $o.FullName } }
+            }
+        }
+    }
+    return @($result | Sort-Object)
+}
+
+function Get-DefaultIncidentName([string[]]$Paths) {
+    $times = @($Paths | ForEach-Object { Get-ClipTimeUI (Split-Path -Leaf $_) } | Where-Object { $_ } | Sort-Object)
+    $t = Get-Date
+    if ($times.Count -gt 0) { $t = $times[0] }
+    return ('{0} incident' -f $t.ToString('yyyy-MM-dd HHmm'))
+}
+
+function Get-SevenZip {
+    foreach ($p in @((Join-Path "$env:ProgramFiles" '7-Zip\7z.exe'), (Join-Path "${env:ProgramFiles(x86)}" '7-Zip\7z.exe'))) {
+        if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+    }
+    $cmd = Get-Command 7z.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+
+function Get-UniquePath([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $Path }
+    $dir = Split-Path -Parent $Path
+    $leaf = Split-Path -Leaf $Path
+    $ext = [IO.Path]::GetExtension($leaf)
+    $base = $leaf.Substring(0, $leaf.Length - $ext.Length)
+    for ($i = 2; $i -lt 1000; $i++) {
+        $candidate = Join-Path $dir ("{0} ({1}){2}" -f $base, $i, $ext)
+        if (-not (Test-Path -LiteralPath $candidate)) { return $candidate }
+    }
+    throw "Too many incidents named '$base'."
+}
+
+# Copies (never moves) the clips into <IncidentDir>\<name>\, or packs them into
+# <IncidentDir>\<name>.7z with AES-256 encryption (file names hidden too).
+function Save-Incident([string[]]$Files, [string]$IncidentRoot, [string]$Name, [string]$Notes, [string]$Password) {
+    if (-not (Test-Path -LiteralPath $IncidentRoot)) { New-Item -ItemType Directory -Force -Path $IncidentRoot | Out-Null }
+    $safe = Get-SafeName $Name
+    $header = "Saved by VIOFO Sync on $((Get-Date).ToString('f'))`r`nIncident: $Name`r`n`r`nClips:`r`n" +
+              (($Files | ForEach-Object { "  $_" }) -join "`r`n") + "`r`n"
+    if ($Notes) { $header += "`r`nNotes:`r`n$Notes`r`n" }
+    if ($Password) {
+        $sevenZip = Get-SevenZip
+        if (-not $sevenZip) { throw '7-Zip is not installed.' }
+        $archive = Get-UniquePath (Join-Path $IncidentRoot "$safe.7z")
+        $temp = Join-Path ([IO.Path]::GetTempPath()) ('viofo-incident-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $temp | Out-Null
+        try {
+            $notesFile = Join-Path $temp 'incident-notes.txt'
+            Set-Content -LiteralPath $notesFile -Value $header -Encoding UTF8
+            $list = Join-Path $temp 'files.txt'
+            # UTF-8 without a byte-order mark, so 7-Zip reads the first path correctly.
+            [IO.File]::WriteAllLines($list, [string[]](@($Files) + $notesFile), (New-Object System.Text.UTF8Encoding($false)))
+            # -mx=0: video doesn't compress, so just store; -mhe=on hides file names too.
+            $out = & $sevenZip a -t7z -mx=0 -mhe=on "-p$Password" -scsUTF-8 $archive "@$list" 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "7-Zip reported a problem:`n$out" }
+            if ($out -notmatch ('Add new data to archive: {0} files' -f (@($Files).Count + 1))) {
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                throw "7-Zip didn't add all the files:`n$out"
+            }
+        } finally {
+            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        return $archive
+    }
+    $folder = Get-UniquePath (Join-Path $IncidentRoot $safe)
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    foreach ($f in $Files) { Copy-Item -LiteralPath $f -Destination $folder }
+    Set-Content -LiteralPath (Join-Path $folder 'incident-notes.txt') -Value $header -Encoding UTF8
+    return $folder
+}
+
+# Explorer starts one copy of this script per selected file. Each copy drops
+# its file into a queue; the first one waits briefly, gathers them all and
+# shows a single window.
+function Invoke-IncidentFromExplorer([string[]]$Paths) {
+    $queue = Join-Path $env:LOCALAPPDATA 'viofo-sync\incident-queue'
+    New-Item -ItemType Directory -Force -Path $queue | Out-Null
+    foreach ($p in $Paths) {
+        if ($p) { Set-Content -LiteralPath (Join-Path $queue ([Guid]::NewGuid().ToString('N') + '.txt')) -Value $p -Encoding UTF8 }
+    }
+    $mutex = New-Object System.Threading.Mutex -ArgumentList $false, ('viofo-sync-incident-' + [Environment]::UserName)
+    $mine = $false
+    try { $mine = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $mine = $true }
+    if (-not $mine) { return }
+    $all = New-Object System.Collections.Generic.List[string]
+    try {
+        $quiet = 0
+        while ($quiet -lt 2) {
+            Start-Sleep -Milliseconds 400
+            $items = @(Get-ChildItem -LiteralPath $queue -Filter '*.txt' -ErrorAction SilentlyContinue)
+            if ($items.Count -eq 0) { $quiet++; continue }
+            $quiet = 0
+            foreach ($i in $items) {
+                try {
+                    $line = (Get-Content -LiteralPath $i.FullName -Raw).Trim()
+                    if ($line -and -not $all.Contains($line)) { $all.Add($line) }
+                    Remove-Item -LiteralPath $i.FullName -Force
+                } catch { }
+            }
+        }
+    } finally {
+        $mutex.ReleaseMutex()
+        $mutex.Dispose()
+    }
+    if ($all.Count -gt 0) { Show-IncidentWindow $all.ToArray() }
+}
+
+function Show-IncidentWindow([string[]]$Paths) {
+    $cfg = Get-Config
+    $root = Get-DefaultIncidentDir
+    if ($cfg -and $cfg.ContainsKey('IncidentDir') -and "$($cfg.IncidentDir)".Trim()) { $root = "$($cfg.IncidentDir)".Trim() }
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'VIOFO Sync - Save as incident'
+    $form.BackColor = $Surface
+    $form.Size = New-Object System.Drawing.Size(620, 640)
+    $form.MinimumSize = New-Object System.Drawing.Size(560, 560)
+    $form.StartPosition = 'CenterScreen'
+    $form.Font = $FontMain
+    $form.TopMost = $true
+    Set-FormIcon $form
+
+    $panel = New-Object System.Windows.Forms.FlowLayoutPanel
+    $panel.Dock = 'Fill'
+    $panel.FlowDirection = 'TopDown'
+    $panel.WrapContents = $false
+    $panel.AutoScroll = $true
+    $panel.Padding = New-Object System.Windows.Forms.Padding(16, 12, 16, 4)
+
+    $mk = {
+        param($text, $font)
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $text
+        $l.AutoSize = $true
+        $l.MaximumSize = New-Object System.Drawing.Size(560, 0)
+        if ($font) { $l.Font = $font }
+        $l.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 2)
+        $l
+    }
+
+    $panel.Controls.Add((& $mk 'Copies the chosen clips (the originals stay where they are) into your incidents folder, which size and age limits never touch.' $null))
+    $panel.Controls.Add((& $mk 'Name' $FontBold))
+    $nameBox = New-Object System.Windows.Forms.TextBox
+    $nameBox.Width = 540
+    $nameBox.Text = Get-DefaultIncidentName $Paths
+    $panel.Controls.Add($nameBox)
+
+    $other = New-Object System.Windows.Forms.CheckBox
+    $other.Text = "Include the other cameras' clips from the same moment (rear, interior)"
+    $other.AutoSize = $true
+    $other.Checked = $true
+    $near = New-Object System.Windows.Forms.CheckBox
+    $near.Text = 'Include the clip just before and just after'
+    $near.AutoSize = $true
+    $near.Checked = $true
+    $panel.Controls.AddRange(@($other, $near))
+
+    $panel.Controls.Add((& $mk 'Clips to save' $FontBold))
+    $list = New-Object System.Windows.Forms.ListBox
+    $list.Width = 540
+    $list.Height = 130
+    $list.HorizontalScrollbar = $true
+    $panel.Controls.Add($list)
+    $summary = & $mk '' $null
+    $summary.ForeColor = $Gray
+    $panel.Controls.Add($summary)
+
+    $panel.Controls.Add((& $mk 'Notes (optional) - what happened, where, other vehicles' $FontBold))
+    $notes = New-Object System.Windows.Forms.TextBox
+    $notes.Multiline = $true
+    $notes.ScrollBars = 'Vertical'
+    $notes.Width = 540
+    $notes.Height = 70
+    $panel.Controls.Add($notes)
+
+    $sevenZip = Get-SevenZip
+    $encrypt = New-Object System.Windows.Forms.CheckBox
+    $encrypt.AutoSize = $true
+    $encrypt.Text = 'Encrypt as a password-protected 7-Zip archive (AES-256)'
+    if (-not $sevenZip) { $encrypt.Enabled = $false; $encrypt.Text += ' - install 7-Zip to use this' }
+    $panel.Controls.Add($encrypt)
+    $pwFlow = New-Object System.Windows.Forms.FlowLayoutPanel
+    $pwFlow.AutoSize = $true
+    $pw1 = New-Object System.Windows.Forms.TextBox
+    $pw1.UseSystemPasswordChar = $true
+    $pw1.Width = 200
+    $pw2 = New-Object System.Windows.Forms.TextBox
+    $pw2.UseSystemPasswordChar = $true
+    $pw2.Width = 200
+    $pwFlow.Controls.AddRange(@((& $mk 'Password' $null), $pw1, (& $mk 'Again' $null), $pw2))
+    $pwFlow.Enabled = $false
+    $panel.Controls.Add($pwFlow)
+    $pwNote = & $mk 'The password is never saved by VIOFO Sync. Keep it in your password manager - without it the archive cannot be opened.' $null
+    $pwNote.ForeColor = $Gray
+    $panel.Controls.Add($pwNote)
+    $encrypt.Add_CheckedChanged({ $pwFlow.Enabled = $encrypt.Checked })
+
+    $panel.Controls.Add((& $mk "Saves to: $root" $null))
+
+    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+    $buttons.Dock = 'Bottom'
+    $buttons.AutoSize = $true
+    $buttons.Padding = New-Object System.Windows.Forms.Padding(16, 8, 16, 8)
+    $form.Controls.Add($panel)
+    $form.Controls.Add($buttons)
+
+    $state = @{ Files = @() }
+    $refreshList = {
+        $state.Files = @(Get-IncidentFiles $Paths $other.Checked $near.Checked)
+        $list.Items.Clear()
+        $bytes = 0
+        foreach ($f in $state.Files) {
+            [void]$list.Items.Add($f)
+            try { $bytes += (Get-Item -LiteralPath $f).Length } catch { }
+        }
+        $summary.Text = ('{0} file(s), {1}' -f $state.Files.Count, (Format-Size $bytes))
+    }
+    $other.Add_CheckedChanged({ & $refreshList })
+    $near.Add_CheckedChanged({ & $refreshList })
+    & $refreshList
+
+    $saveButton = New-Button -Primary 'Save incident' {
+        if ($state.Files.Count -eq 0) { Show-Message 'None of the chosen files could be found.' 'Warning'; return }
+        $password = $null
+        if ($encrypt.Checked) {
+            if (-not $pw1.Text) { Show-Message 'Enter a password, or untick encryption.' 'Warning'; return }
+            if ($pw1.Text -cne $pw2.Text) { Show-Message "The two passwords don't match." 'Warning'; return }
+            if ($pw1.Text.Contains('"')) { Show-Message 'Please use a password without double quotes (").' 'Warning'; return }
+            $password = $pw1.Text
+        }
+        $form.UseWaitCursor = $true
+        $saveButton.Enabled = $false
+        try {
+            $where = Save-Incident $state.Files $root $nameBox.Text.Trim() $notes.Text.Trim() $password
+        } catch {
+            $form.UseWaitCursor = $false
+            $saveButton.Enabled = $true
+            Show-Message "Couldn't save the incident:`n$($_.Exception.Message)" 'Error'
+            return
+        } finally {
+            $pw1.Text = ''; $pw2.Text = ''; $password = $null
+        }
+        $form.UseWaitCursor = $false
+        $a = [System.Windows.Forms.MessageBox]::Show("Saved:`n$where`n`nOpen the incidents folder?", 'VIOFO Sync', 'YesNo', 'Information')
+        if ($a -eq 'Yes') { Start-Process explorer.exe -ArgumentList ('/select,"{0}"' -f $where) }
+        $form.Close()
+    }
+    $cancelButton = New-Button 'Cancel' { $form.Close() }
+    $buttons.Controls.AddRange(@($saveButton, $cancelButton))
+    $form.CancelButton = $cancelButton
+
+    if ($script:SelfTest) {
+        $out = @{ Name = $nameBox.Text; Files = $state.Files; Summary = $summary.Text }
+        if ($script:ScreenshotDir) { Save-FormImage $form (Join-Path $script:ScreenshotDir 'incident-window.png') }
+        $other.Checked = $false
+        $near.Checked = $false
+        $out['FilesPlain'] = $state.Files
+        $form.Dispose()
+        return $out
+    }
+    $form.Add_Shown({ $form.Activate(); $form.TopMost = $false })
+    [void]$form.ShowDialog()
+}
+
+# ---------------------------------------------------------------------------
 # Live progress
 # ---------------------------------------------------------------------------
+
+# Exact size of the clip being copied, from the response headers the sync
+# saves next to the partial file ($null until they arrive).
+function Get-HeaderLength([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
+    try { $text = [IO.File]::ReadAllText($Path) } catch { return $null }
+    $m = [regex]::Matches($text, '(?im)^\s*Content-Length:\s*(\d+)')
+    if ($m.Count -gt 0) { return [int64]$m[$m.Count - 1].Groups[1].Value }
+    return $null
+}
 
 function Read-Progress {
     if (-not (Test-Path -LiteralPath $ProgressFile)) { return $null }
@@ -279,7 +1044,7 @@ function Read-Progress {
 #   $Rate         current transfer speed in bytes per second (or $null)
 # Returns Visible, Text, Color, Percent (-1 = moving bar), Active, Phase.
 function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = (Get-Date), $Rate = $null) {
-    $view = [pscustomobject]@{ Visible = $false; Text = ''; Color = $Gray; Percent = 0; Active = $false; Phase = $null }
+    $view = [pscustomobject]@{ Visible = $false; Text = ''; Detail = ''; Color = $Gray; Percent = 0; Active = $false; Phase = $null }
     $clicked = $null -ne $ClickTime
     if ($null -eq $P) {
         if ($clicked -and ($Now - $ClickTime).TotalSeconds -gt 20) {
@@ -315,10 +1080,34 @@ function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = 
             'listing'   { $view.Percent = -1; $view.Text = 'Camera found - reading its list of clips...' }
             'copying'   {
                 $total = [Math]::Max(1, [int]$P.Total)
-                $view.Percent = [int][Math]::Floor(100 * ([Math]::Max(0, [int]$P.Index - 1)) / $total)
+                $index = [Math]::Max(1, [int]$P.Index)
+                $size = $null
+                if ($P.PSObject.Properties['CurrentSize'] -and $P.CurrentSize -gt 0) { $size = [double]$P.CurrentSize }
+                $fraction = 0.0
+                if ($size) { $fraction = [Math]::Min(1.0, $PartialBytes / $size) }
+                $view.Percent = [int][Math]::Floor(100 * (($index - 1) + $fraction) / $total)
+                $view.Text = ('Copying {0} of {1}{2}{3}' -f $index, $total, $Dot, $P.CurrentFile)
+                $parts = @()
+                $about = ''
+                if ($P.PSObject.Properties['SizeApprox'] -and $P.SizeApprox) { $about = 'about ' }
+                if ($size) { $parts += ('{0:N0} of {1}{2:N0} MB ({3}%)' -f ($PartialBytes / 1MB), $about, ($size / 1MB), [int]($fraction * 100)) }
+                else { $parts += ('{0:N0} MB so far' -f ($PartialBytes / 1MB)) }
                 $speed = Format-Rate $Rate
-                if ($speed) { $speed = ", $speed" } else { $speed = '' }
-                $view.Text = ('Copying {0} of {1}: {2} ({3:N0} MB so far{4})' -f $P.Index, $P.Total, $P.CurrentFile, ($PartialBytes / 1MB), $speed)
+                if ($speed) {
+                    $parts += $speed
+                    if ($size) { $parts += ('{0} left for this clip' -f (Format-Duration (($size - $PartialBytes) / $Rate))) }
+                    $after = $total - $index
+                    if ($after -gt 0) {
+                        # Estimate the rest from the average clip size so far.
+                        $avg = $size
+                        if ($P.PSObject.Properties['Downloaded'] -and $P.Downloaded -gt 0 -and $P.CopiedBytes -gt 0) { $avg = [double]$P.CopiedBytes / $P.Downloaded }
+                        if ($avg) {
+                            $restBytes = [Math]::Max(0, ($size - $PartialBytes)) + $after * $avg
+                            $parts += ('about {0} for all {1} still to copy' -f (Format-Duration ($restBytes / $Rate)), ($after + 1))
+                        }
+                    }
+                }
+                $view.Detail = $parts -join $Dot
             }
             'finishing' { $view.Percent = 100; $view.Text = 'Almost done - applying your size and age limits...' }
         }
@@ -375,87 +1164,170 @@ function Show-StatusWindow {
 
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'VIOFO Sync'
-    $form.Size = New-Object System.Drawing.Size(560, 520)
-    $form.MinimumSize = New-Object System.Drawing.Size(520, 460)
+    $form.Size = New-Object System.Drawing.Size(660, 660)
+    $form.MinimumSize = New-Object System.Drawing.Size(580, 560)
     $form.StartPosition = 'CenterScreen'
     $form.Font = $FontMain
+    $form.BackColor = $Backdrop
+    $form.ForeColor = $TextMain
+    $form.KeyPreview = $true
+    $form.Padding = New-Object System.Windows.Forms.Padding(14, 10, 14, 6)
     Set-FormIcon $form
 
+    # The cards scroll if the window is made small; the buttons below them
+    # are pinned to the bottom edge so they're always visible.
+    $root = New-Object System.Windows.Forms.TableLayoutPanel
+    $root.Dock = 'Fill'
+    $root.AutoScroll = $true
+    $root.ColumnCount = 1
+    $root.BackColor = $Backdrop
+    [void]$root.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    foreach ($i in 1..3) { [void]$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize'))) }
+    $root.RowCount = 3
+
+    # Header: icon, name, version, one-line camera status
+    $header = New-Object System.Windows.Forms.TableLayoutPanel
+    $header.ColumnCount = 2
+    $header.AutoSize = $true
+    $header.Dock = 'Fill'
+    $header.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
+    [void]$header.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+    [void]$header.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    $logo = New-Object System.Windows.Forms.PictureBox
+    $logo.Size = New-Object System.Drawing.Size(44, 44)
+    $logo.SizeMode = 'Zoom'
+    $logo.Margin = New-Object System.Windows.Forms.Padding(0, 2, 12, 0)
+    if (Test-Path -LiteralPath $IconFile) {
+        try { $logo.Image = (New-Object System.Drawing.Icon($IconFile, 64, 64)).ToBitmap() } catch { }
+    }
+    $titleFlow = New-Object System.Windows.Forms.FlowLayoutPanel
+    $titleFlow.AutoSize = $true
+    $titleFlow.WrapContents = $false
+    $titleFlow.Margin = New-Object System.Windows.Forms.Padding(0)
     $title = New-Object System.Windows.Forms.Label
     $title.Text = 'VIOFO Sync'
-    $title.Font = $FontTitle
+    $title.Font = $FontHeader
     $title.AutoSize = $true
-    $title.Dock = 'Top'
-    $title.Padding = New-Object System.Windows.Forms.Padding(16, 14, 0, 4)
+    $title.Margin = New-Object System.Windows.Forms.Padding(0)
+    $version = New-Object System.Windows.Forms.Label
+    $version.Text = ''
+    $version.Font = $FontSmall
+    $version.ForeColor = $TextMuted
+    $version.AutoSize = $true
+    $version.Margin = New-Object System.Windows.Forms.Padding(6, 9, 0, 0)
+    $titleFlow.Controls.AddRange(@($title, $version))
+    $subtitle = New-Object System.Windows.Forms.Label
+    $subtitle.Text = 'Checking...'
+    $subtitle.AutoSize = $true
+    $subtitle.ForeColor = $TextMuted
+    $subtitle.Margin = New-Object System.Windows.Forms.Padding(1, 0, 0, 0)
+    $headerText = New-Object System.Windows.Forms.FlowLayoutPanel
+    $headerText.FlowDirection = 'TopDown'
+    $headerText.AutoSize = $true
+    $headerText.WrapContents = $false
+    $headerText.Margin = New-Object System.Windows.Forms.Padding(0)
+    $headerText.Controls.AddRange(@($titleFlow, $subtitle))
+    $header.Controls.Add($logo, 0, 0)
+    $header.Controls.Add($headerText, 1, 0)
 
+    # Status card: main message and live progress
+    $statusCard = New-Card
     $banner = New-Object System.Windows.Forms.Label
-    $banner.AutoSize = $false
-    $banner.Height = 44
-    $banner.Dock = 'Top'
-    $banner.Padding = New-Object System.Windows.Forms.Padding(16, 4, 16, 0)
-    $banner.Font = $FontBold
-    $banner.Text = ''
+    $banner.AutoSize = $true
+    $banner.Font = $FontStrong
+    $banner.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 2)
+    $progTitle = New-Object System.Windows.Forms.Label
+    $progTitle.AutoSize = $true
+    $progTitle.Font = $FontStrong
+    $progTitle.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 6)
+    $barTrack = New-Object System.Windows.Forms.Panel
+    $barTrack.Height = 6
+    $barTrack.BackColor = $TrackColor
+    $barTrack.Anchor = 'Left, Right, Top'
+    $barTrack.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 6)
+    $barFill = New-Object System.Windows.Forms.Panel
+    $barFill.BackColor = $Accent
+    $barFill.Height = 6
+    $barFill.Width = 0
+    $barTrack.Controls.Add($barFill)
+    $progDetail = New-Object System.Windows.Forms.Label
+    $progDetail.AutoSize = $true
+    $progDetail.ForeColor = $TextMuted
+    $progDetail.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 0)
+    foreach ($c in $banner, $progTitle, $barTrack, $progDetail) { Add-CardRow $statusCard $c }
 
-    $progPanel = New-Object System.Windows.Forms.Panel
-    $progPanel.Dock = 'Top'
-    $progPanel.Height = 62
-    $progPanel.Padding = New-Object System.Windows.Forms.Padding(16, 0, 16, 6)
-    $progPanel.Visible = $false
-    $progBar = New-Object System.Windows.Forms.ProgressBar
-    $progBar.Dock = 'Top'
-    $progBar.Height = 16
-    $progBar.Minimum = 0
-    $progBar.Maximum = 100
-    $progLabel = New-Object System.Windows.Forms.Label
-    $progLabel.Dock = 'Top'
-    $progLabel.Height = 40
-    $progLabel.AutoSize = $false
-    $progPanel.Controls.Add($progBar)
-    $progPanel.Controls.Add($progLabel)
-
-    $ui = @{ Click = $null; WasActive = $false; RateFile = $null; Samples = $null }
-
-    $grid = New-Object System.Windows.Forms.TableLayoutPanel
-    $grid.Dock = 'Fill'
-    $grid.ColumnCount = 2
-    $grid.Padding = New-Object System.Windows.Forms.Padding(16, 4, 16, 4)
-    [void]$grid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
-    [void]$grid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
-
+    # Details card
+    $details = New-Card
+    $details.ColumnStyles.Clear()
+    $details.ColumnCount = 2
+    [void]$details.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+    [void]$details.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
     $rows = [ordered]@{}
     foreach ($name in 'Camera', 'Automatic sync', 'Last sync', 'Waiting on camera', 'Copied today', 'Footage', 'Keeping', 'Free space', 'Newest clip') {
         $k = New-Object System.Windows.Forms.Label
         $k.Text = $name
-        $k.Font = $FontBold
+        $k.ForeColor = $TextMuted
         $k.AutoSize = $true
-        $k.Margin = New-Object System.Windows.Forms.Padding(0, 4, 16, 4)
+        $k.Margin = New-Object System.Windows.Forms.Padding(0, 5, 18, 5)
         $v = New-Object System.Windows.Forms.Label
         $v.Text = '...'
         $v.AutoSize = $true
-        $v.MaximumSize = New-Object System.Drawing.Size(360, 0)
-        $v.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 4)
-        $grid.RowCount++
-        [void]$grid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
-        $grid.Controls.Add($k, 0, $grid.RowCount - 1)
-        $grid.Controls.Add($v, 1, $grid.RowCount - 1)
+        $v.Margin = New-Object System.Windows.Forms.Padding(0, 5, 0, 5)
+        $details.RowCount++
+        [void]$details.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+        $details.Controls.Add($k, 0, $details.RowCount - 1)
+        $details.Controls.Add($v, 1, $details.RowCount - 1)
         $rows[$name] = $v
     }
 
     $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
-    $buttons.Dock = 'Bottom'
     $buttons.AutoSize = $true
-    $buttons.Padding = New-Object System.Windows.Forms.Padding(16, 8, 16, 8)
+    $buttons.Dock = 'Bottom'
+    $buttons.BackColor = $Backdrop
+    $buttons.Padding = New-Object System.Windows.Forms.Padding(0, 10, 0, 2)
 
-    $form.Controls.Add($grid)
+    $root.Controls.Add($header, 0, 0)
+    $root.Controls.Add($statusCard, 0, 1)
+    $root.Controls.Add($details, 0, 2)
+    $form.Controls.Add($root)
     $form.Controls.Add($buttons)
-    $form.Controls.Add($progPanel)
-    $form.Controls.Add($banner)
-    $form.Controls.Add($title)
+
+    # Long messages wrap to the card's width.
+    $relayout = {
+        $w = [Math]::Max(200, $statusCard.ClientSize.Width - $statusCard.Padding.Horizontal)
+        foreach ($l in $banner, $progTitle, $progDetail) { $l.MaximumSize = New-Object System.Drawing.Size($w, 0) }
+        $barTrack.Width = $w
+        $vw = [Math]::Max(150, $details.ClientSize.Width - $details.Padding.Horizontal - 180)
+        foreach ($v in $rows.Values) { $v.MaximumSize = New-Object System.Drawing.Size($vw, 0) }
+        & $drawBar
+    }
+
+    $ui = @{ Click = $null; WasActive = $false; RateFile = $null; Samples = $null; Percent = 0; Moving = $false; Offset = 0; Refreshing = $false }
+
+    $drawBar = {
+        $w = $barTrack.ClientSize.Width
+        if ($ui.Moving) {
+            $seg = [int]($w * 0.28)
+            $barFill.Width = $seg
+            $barFill.Left = $ui.Offset - $seg
+        } else {
+            $barFill.Left = 0
+            $barFill.Width = [int]($w * [Math]::Min(100, [Math]::Max(0, $ui.Percent)) / 100)
+        }
+    }
+    $anim = New-Object System.Windows.Forms.Timer
+    $anim.Interval = 30
+    $anim.Add_Tick({
+        $w = $barTrack.ClientSize.Width
+        $ui.Offset = ($ui.Offset + [Math]::Max(4, [int]($w / 90))) % ($w + [int]($w * 0.28))
+        & $drawBar
+    })
 
     $setBanner = {
         param($text, $color)
         $banner.Text = $text
         $banner.ForeColor = $color
+        $banner.Visible = [bool]$text
     }
 
     $applyTask = {
@@ -490,17 +1362,26 @@ function Show-StatusWindow {
                 if ($elapsed -gt 2) { $rate = ([double]$p.CopiedBytes + $bytes) / $elapsed }
             }
         }
-        $v = Get-ProgressView $p $bytes $ui.Click (Get-Date) $rate
-        $progPanel.Visible = $v.Visible
-        $progLabel.Text = $v.Text
-        $progLabel.ForeColor = $v.Color
-        if ($v.Percent -lt 0) {
-            $progBar.Style = 'Marquee'
-        } else {
-            $progBar.Style = 'Continuous'
-            $progBar.Value = [Math]::Min(100, [Math]::Max(0, $v.Percent))
+        if ($p -and $p.Phase -eq 'copying' -and $p.Partial) {
+            $exact = Get-HeaderLength "$($p.Partial).hdr"
+            if ($exact) {
+                $p | Add-Member -NotePropertyName CurrentSize -NotePropertyValue $exact -Force
+                $p | Add-Member -NotePropertyName SizeApprox -NotePropertyValue $false -Force
+            }
         }
-        $progBar.Visible = $v.Active -or $v.Percent -lt 0 -or $v.Phase -eq 'done'
+        $v = Get-ProgressView $p $bytes $ui.Click (Get-Date) $rate
+        $progTitle.Visible = $v.Visible
+        $progTitle.Text = $v.Text
+        $progTitle.ForeColor = $v.Color
+        $progDetail.Text = $v.Detail
+        $progDetail.Visible = $v.Visible -and [bool]$v.Detail
+        $showBar = $v.Visible -and ($v.Active -or $v.Percent -lt 0 -or $v.Phase -eq 'done')
+        $barTrack.Visible = $showBar
+        $ui.Moving = $v.Percent -lt 0
+        if ($ui.Moving) { if (-not $anim.Enabled) { $anim.Start() } }
+        else { $anim.Stop(); $ui.Percent = $v.Percent }
+        if ($v.Phase -eq 'done' -and $v.Color -eq $Green) { $barFill.BackColor = $Green } else { $barFill.BackColor = $Accent }
+        & $drawBar
         $syncButton.Enabled = -not $v.Active
         # When a sync finishes, update the rest of the window once.
         if ($ui.WasActive -and -not $v.Active) { & $refresh }
@@ -513,7 +1394,7 @@ function Show-StatusWindow {
             & $setBanner 'Could not read the status. Use Check setup for details.' $Red
             return
         }
-        $title.Text = "VIOFO Sync $($st.Version)"
+        $version.Text = "v$($st.Version)"
 
         $taskState = Get-TaskState
         & $applyTask $taskState
@@ -552,7 +1433,7 @@ function Show-StatusWindow {
 
         if ($st.StorageAvailable) {
             $rows['Free space'].Text = ('{0} on the footage drive' -f (Format-Size $st.FreeBytes))
-            $rows['Free space'].ForeColor = [System.Drawing.SystemColors]::ControlText
+            $rows['Free space'].ForeColor = $TextMain
         } else {
             $rows['Free space'].Text = 'Footage drive not available'
             $rows['Free space'].ForeColor = $Red
@@ -560,15 +1441,22 @@ function Show-StatusWindow {
         if ($st.NewestClip) { $rows['Newest clip'].Text = ('{0} ({1})' -f $st.NewestClip, (Format-When $st.NewestClipTime)) }
         else { $rows['Newest clip'].Text = 'None yet' }
 
+        $dot = [string][char]0x25CF
         if ($null -eq $st.CameraOnline) {
             $rows['Camera'].Text = 'Checking...'
-            $rows['Camera'].ForeColor = $Gray
+            $rows['Camera'].ForeColor = $TextMuted
+            $subtitle.Text = 'Checking for the camera...'
+            $subtitle.ForeColor = $TextMuted
         } elseif ($st.CameraOnline) {
             $rows['Camera'].Text = ('Online at {0}' -f $st.CamIP)
             $rows['Camera'].ForeColor = $Green
+            $subtitle.Text = "$dot  Camera connected"
+            $subtitle.ForeColor = $Green
         } else {
             $rows['Camera'].Text = ('Not reachable at {0} (normal while the car is away or parked)' -f $st.CamIP)
-            $rows['Camera'].ForeColor = $Gray
+            $rows['Camera'].ForeColor = $TextMuted
+            $subtitle.Text = "$dot  Camera not connected"
+            $subtitle.ForeColor = $TextMuted
         }
 
         # Most important message first.
@@ -576,13 +1464,18 @@ function Show-StatusWindow {
         elseif ($taskState -eq 'Missing') { & $setBanner 'Automatic sync is not set up. Run Install again.' $Red }
         elseif ($taskState -eq 'Disabled') { & $setBanner 'Automatic sync is turned off. Run Install again to turn it back on.' $Orange }
         elseif ($lr -and $lr.StoppedLowSpace) { & $setBanner 'The last sync stopped because the drive is almost full.' $Red }
-        elseif ($lr -and $lr.CameraLost -and $lr.Backlog -gt 0) { & $setBanner 'Last time the camera went offline before everything was copied. That is normal; the rest copies on later trips.' $Gray }
         elseif ($st.CameraOnline) { & $setBanner 'The camera is here. New clips copy automatically.' $Green }
-        else { & $setBanner '' $Gray }
+        elseif ($st.PSObject.Properties['Update'] -and $st.Update -and $st.Update.Available) { & $setBanner "VIOFO Sync $($st.Update.Latest) is available. Use Get update to open its download page." $Accent }
+        elseif ($lr -and $lr.CameraLost -and $lr.Backlog -gt 0) { & $setBanner 'Last time the camera went offline before everything was copied. That is normal; the rest copies on later trips.' $TextMuted }
+        else { & $setBanner 'Waiting for the camera. New clips copy automatically when the car is home.' $TextMuted }
+        $updateButton.Visible = [bool]($st.PSObject.Properties['Update'] -and $st.Update -and $st.Update.Available)
+        if ($updateButton.Visible) { $updateButton.Tag = [string]$st.Update.Url }
+        & $relayout
     }
 
     $refresh = {
-        $refreshButton.Enabled = $false
+        if ($ui.Refreshing) { return }
+        $ui.Refreshing = $true
         # Quick pass without the camera, then the camera check.
         Start-Engine @('-StatusJson', '-SkipCamera') {
             param($text)
@@ -590,39 +1483,71 @@ function Show-StatusWindow {
             Start-Engine @('-StatusJson') {
                 param($text2)
                 & $fill (ConvertFrom-EngineJson $text2)
-                $refreshButton.Enabled = $true
+                $ui.Refreshing = $false
             }
         }
     }
 
-    $openButton    = New-Button 'Open footage' { Invoke-OpenFootage }
-    $syncButton    = New-Button 'Sync now' {
+    $syncButton = New-Button 'Sync now' {
         $ui.Click = Get-Date
         [void](Start-SyncNow)
         & $showProgress
-    }
-    $checkButton   = New-Button 'Check setup' { Show-CheckWindow $form }
+    } -Primary
+    $openButton     = New-Button 'Open footage' { Invoke-OpenFootage }
+    $checkButton    = New-Button 'Check setup' { Show-CheckWindow $form }
+    $settingsButton = New-Button 'Settings' { Show-SettingsWindow $form; & $refresh }
     $logButton      = New-Button 'View log' { Invoke-OpenLog }
-    $settingsButton = New-Button 'Settings' { Invoke-OpenSettings }
-    $refreshButton  = New-Button 'Refresh' { & $refresh }
-    foreach ($b in $openButton, $syncButton, $checkButton, $logButton, $settingsButton, $refreshButton) {
-        $buttons.Controls.Add($b)
+    $updateButton   = New-Button 'Get update' {
+        # Only ever open this project's own GitHub release pages.
+        $url = [string]$updateButton.Tag
+        if (-not $url.StartsWith('https://github.com/PreBurntToast/viofo-sync-windows/', [StringComparison]::OrdinalIgnoreCase)) {
+            $url = 'https://github.com/PreBurntToast/viofo-sync-windows/releases'
+        }
+        Start-Process $url
     }
+    $updateButton.Visible = $false
+    $buttons.Controls.AddRange(@($syncButton, $openButton, $checkButton, $settingsButton, $logButton, $updateButton))
+
+    $form.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'F5') { & $refresh } })
+    $form.Add_Resize({ & $relayout })
 
     if ($script:SelfTest) {
+        $form.CreateControl()
         & $fill ($script:SampleStatus | ConvertFrom-Json)
         $out = @{}
         foreach ($k in $rows.Keys) { $out[$k] = $rows[$k].Text }
         $out['Banner'] = $banner.Text
-        $out['Title'] = $title.Text
+        $out['Title'] = "$($title.Text) $($version.Text)"
+        $out['Subtitle'] = $subtitle.Text
+        $out['Buttons'] = @($buttons.Controls | ForEach-Object { $_.Text })
+        # Shrunk window: the buttons must stay inside the visible area.
+        $form.ClientSize = New-Object System.Drawing.Size(560, 360)
+        $form.PerformLayout()
+        if ($buttons.Dock -ne 'Bottom' -or $buttons.Bottom -gt $form.ClientSize.Height -or -not $root.AutoScroll) { $out['SmallWindowButtons'] = 'hidden' }
+        else { $out['SmallWindowButtons'] = 'visible' }
+        $form.ClientSize = New-Object System.Drawing.Size(644, 620)
+        if ($script:ScreenshotDir) {
+            # Render the window as it would look, for checking the design.
+            $sample = '{"Started":"' + (Get-Date).AddSeconds(-40).ToString('o') + '","Updated":"' + (Get-Date).ToString('o') +
+                      '","Phase":"copying","Index":10,"Total":296,"CurrentFile":"2026_1228_174019_000336F.MP4","CurrentSize":218103808,"Downloaded":9,"CopiedBytes":1887436800}'
+            $v = Get-ProgressView ($sample | ConvertFrom-Json) 173015040 $null (Get-Date) 2726297
+            $progTitle.Text = $v.Text; $progTitle.Visible = $true; $progTitle.ForeColor = $TextMain
+            $progDetail.Text = $v.Detail; $progDetail.Visible = $true
+            $barTrack.Visible = $true; $ui.Percent = $v.Percent
+            Save-FormImage $form (Join-Path $script:ScreenshotDir 'status-window.png') { & $relayout }
+        }
         $form.Dispose()
         return $out
     }
+
     $poll = New-Object System.Windows.Forms.Timer
     $poll.Interval = 1000
     $poll.Add_Tick({ & $showProgress })
-    $form.Add_Shown({ & $refresh; & $showProgress; $poll.Start() })
-    $form.Add_FormClosed({ $poll.Stop(); $poll.Dispose() })
+    $auto = New-Object System.Windows.Forms.Timer
+    $auto.Interval = 30000
+    $auto.Add_Tick({ if (-not $ui.WasActive) { & $refresh } })
+    $form.Add_Shown({ & $relayout; & $refresh; & $showProgress; $poll.Start(); $auto.Start() })
+    $form.Add_FormClosed({ $poll.Stop(); $poll.Dispose(); $auto.Stop(); $auto.Dispose(); $anim.Stop(); $anim.Dispose() })
     [void]$form.ShowDialog()
 }
 
@@ -646,8 +1571,12 @@ noise before the JSON
 
 function Invoke-SelfTest {
     $failures = @()
+    if ($script:ScreenshotDir) { New-Item -ItemType Directory -Force -Path $script:ScreenshotDir | Out-Null }
     $st = Show-StatusWindow
-    if ($st['Title'] -ne 'VIOFO Sync 9.9.9') { $failures += "title: $($st['Title'])" }
+    if ($st['Title'] -ne 'VIOFO Sync v9.9.9') { $failures += "title: $($st['Title'])" }
+    if ($st['Subtitle'] -notmatch 'Camera not connected') { $failures += "subtitle: $($st['Subtitle'])" }
+    if ($st['SmallWindowButtons'] -ne 'visible') { $failures += 'buttons hidden in a small window' }
+    if (($st['Buttons'] -join ',') -ne 'Sync now,Open footage,Check setup,Settings,View log,Get update') { $failures += "buttons: $($st['Buttons'] -join ',')" }
     if ($st['Last sync'] -notmatch 'copied 6 clip\(s\) \(1 locked\) at 9\.4 MB/s average') { $failures += "last sync: $($st['Last sync'])" }
     if ($st['Waiting on camera'] -notmatch '^14 clip') { $failures += "waiting: $($st['Waiting on camera'])" }
     if ($st['Footage'] -notmatch '42 clips, 20\.0 GB of 500 GB limit \(3 locked\)') { $failures += "footage: $($st['Footage'])" }
@@ -658,9 +1587,24 @@ function Invoke-SelfTest {
     $now = [datetime]'2026-12-28T10:30:00'
     $copying = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":3,"Total":12,"CurrentFile":"2026_1228_101500_0001F.MP4"}' | ConvertFrom-Json
     $v = Get-ProgressView $copying (87MB) $null $now (9.4MB)
-    if (-not $v.Active -or $v.Text -notmatch '^Copying 3 of 12: 2026_1228_101500_0001F\.MP4 \(87 MB so far, 9\.4 MB/s\)' -or $v.Percent -ne 16) { $failures += "progress copying: $($v.Text) / $($v.Percent)" }
+    if (-not $v.Active -or $v.Text -notmatch '^Copying 3 of 12 . 2026_1228_101500_0001F\.MP4$' -or $v.Detail -notmatch '^87 MB so far . 9\.4 MB/s$' -or $v.Percent -ne 16) { $failures += "progress copying: $($v.Text) / $($v.Detail) / $($v.Percent)" }
     $v = Get-ProgressView $copying (87MB) $null $now
-    if ($v.Text -notmatch '\(87 MB so far\)$') { $failures += "progress copying without a speed yet: $($v.Text)" }
+    if ($v.Detail -ne '87 MB so far') { $failures += "progress copying without a speed yet: $($v.Detail)" }
+    $sized = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":10,"Total":296,"CurrentFile":"2026_1228_174019_000336F.MP4","CurrentSize":218103808,"Downloaded":9,"CopiedBytes":1887436800}' | ConvertFrom-Json
+    $v = Get-ProgressView $sized (165MB) $null $now (2.6MB)
+    if ($v.Detail -notmatch '^165 of 208 MB \(79%\) . 2\.6 MB/s . 17 s left for this clip . about \d+ h( \d+ min)? for all 287 still to copy$' -or $v.Percent -ne 3) { $failures += "progress with size: $($v.Detail) / $($v.Percent)" }
+    $lastOne = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":5,"Total":5,"CurrentFile":"x.MP4","CurrentSize":104857600}' | ConvertFrom-Json
+    $v = Get-ProgressView $lastOne (52428800) $null $now (10MB)
+    if ($v.Detail -notmatch '^50 of 100 MB \(50%\) . 10\.0 MB/s . 5 s left for this clip$') { $failures += "progress last clip: $($v.Detail)" }
+    $approx = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":5,"Total":5,"CurrentFile":"x.MP4","CurrentSize":104857600,"SizeApprox":true}' | ConvertFrom-Json
+    $v = Get-ProgressView $approx (52428800) $null $now (10MB)
+    if ($v.Detail -notmatch '^50 of about 100 MB \(50%\)') { $failures += "progress approximate size: $($v.Detail)" }
+    $hdrFile = [IO.Path]::GetTempFileName()
+    [IO.File]::WriteAllText($hdrFile, "HTTP/1.1 200 OK`r`nContent-Type: video/mp4`r`ncontent-length: 218103808`r`n`r`n")
+    if ((Get-HeaderLength $hdrFile) -ne 218103808) { $failures += "header length: $(Get-HeaderLength $hdrFile)" }
+    Remove-Item -LiteralPath $hdrFile -Force
+    if ($null -ne (Get-HeaderLength 'C:\no\such\file.hdr')) { $failures += 'header length for a missing file' }
+    if ((Format-Duration 45) -ne '45 s' -or (Format-Duration 61) -ne '2 min' -or (Format-Duration 3600) -ne '1 h' -or (Format-Duration 22000) -ne '6 h 7 min') { $failures += 'durations' }
     $done = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:55","Phase":"done","Downloaded":6,"DownloadedLocked":1,"Backlog":14,"CameraLost":true,"StoppedLowSpace":false,"CopiedBytes":1258291200,"AvgBytesPerSec":9856614}' | ConvertFrom-Json
     $v = Get-ProgressView $done 0 $null $now
     if (-not $v.Visible -or $v.Text -notmatch 'copied 6 clip\(s\) \(1 locked\) \(1,200 MB at 9\.4 MB/s average\)\. The camera went offline; 14 clip') { $failures += "progress done: $($v.Text)" }
@@ -672,6 +1616,47 @@ function Invoke-SelfTest {
     $stale = '{"Started":"2026-12-28T09:00:00","Updated":"2026-12-28T09:05:00","Phase":"copying","Index":1,"Total":3}' | ConvertFrom-Json
     $v = Get-ProgressView $stale 0 $null $now
     if ($v.Active) { $failures += 'progress: an old interrupted run should not show as active' }
+    # Settings window and settings file
+    $sample = @{ CamIP = '192.0.2.10'; DestDir = 'C:\Footage'; FolderLayout = 'ByDate'; MaxFolderGB = 500; MaxAgeDays = 30
+                 MinFreeGB = 20; IncidentDir = 'C:\Incidents'; CheckForUpdates = $true; NotifyStale = $false
+                 PruneExtensions = @('.MP4', '.TS'); MaxFileGB = 4.5; CustomKey = "it's kept" }
+    $sw = Show-SettingsWindow $null $sample (Join-Path ([IO.Path]::GetTempPath()) 'viofo-selftest.psd1')
+    if ($sw.CamIP -ne '192.0.2.10' -or $sw.DestDir -ne 'C:\Footage' -or -not $sw.ByDate -or $sw.MaxGB -ne 500 -or
+        $sw.MaxAge -ne 30 -or $sw.IncidentDir -ne 'C:\Incidents' -or -not $sw.Updates -or $sw.NotifyStale) { $failures += "settings window fields: $($sw | Out-String)" }
+    $tmpCfg = Join-Path ([IO.Path]::GetTempPath()) ('viofo-selftest-' + [Guid]::NewGuid().ToString('N') + '.psd1')
+    Save-Settings $sample $tmpCfg
+    $back = Import-PowerShellDataFile -LiteralPath $tmpCfg
+    Remove-Item -LiteralPath $tmpCfg -Force
+    if ($back.CamIP -ne '192.0.2.10' -or $back.MaxFolderGB -ne 500 -or $back.CheckForUpdates -ne $true -or $back.NotifyStale -ne $false -or
+        @($back.PruneExtensions).Count -ne 2 -or $back.MaxFileGB -ne 4.5 -or $back.CustomKey -ne "it's kept") { $failures += "settings file round trip: $($back | Out-String)" }
+
+    # Save as incident: picking related clips and saving copies
+    $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ('viofo-incident-test-' + [Guid]::NewGuid().ToString('N'))
+    $clipDir = Join-Path $tmpRoot 'Driving'
+    New-Item -ItemType Directory -Force -Path $clipDir | Out-Null
+    foreach ($n in '2026_1228_101400_0001F.MP4', '2026_1228_101400_0001R.MP4', '2026_1228_101500_0002F.MP4', '2026_1228_101500_0002R.MP4',
+                   '2026_1228_101600_0003F.MP4', '2026_1228_101600_0003R.MP4', '2026_1228_101700_0004F.MP4') {
+        [IO.File]::WriteAllBytes((Join-Path $clipDir $n), [byte[]](1, 2, 3))
+    }
+    $chosen = Join-Path $clipDir '2026_1228_101500_0002F.MP4'
+    $plain = @(Get-IncidentFiles @($chosen) $false $false | ForEach-Object { Split-Path -Leaf $_ })
+    $both = @(Get-IncidentFiles @($chosen) $true $false | ForEach-Object { Split-Path -Leaf $_ })
+    $wide = @(Get-IncidentFiles @($chosen) $true $true | ForEach-Object { Split-Path -Leaf $_ })
+    if ($plain.Count -ne 1) { $failures += "incident plain: $($plain -join ',')" }
+    if ($both.Count -ne 2 -or $both -notcontains '2026_1228_101500_0002R.MP4') { $failures += "incident other cameras: $($both -join ',')" }
+    if ($wide.Count -ne 6 -or $wide -contains '2026_1228_101700_0004F.MP4') { $failures += "incident neighbours: $($wide -join ',')" }
+    if ((Get-DefaultIncidentName @($chosen)) -ne '2026-12-28 1015 incident') { $failures += "incident name: $(Get-DefaultIncidentName @($chosen))" }
+    if ((Get-SafeName 'Crash: A/B?') -ne 'Crash- A-B-') { $failures += "safe name: $(Get-SafeName 'Crash: A/B?')" }
+    $saved = Save-Incident (Get-IncidentFiles @($chosen) $true $false) (Join-Path $tmpRoot 'Incidents') 'Test: one' 'Hit from behind' $null
+    $savedFiles = @(Get-ChildItem -LiteralPath $saved | ForEach-Object { $_.Name })
+    if ((Split-Path -Leaf $saved) -ne 'Test- one' -or $savedFiles.Count -ne 3 -or $savedFiles -notcontains 'incident-notes.txt') { $failures += "incident save: $saved / $($savedFiles -join ',')" }
+    if (-not (Test-Path -LiteralPath $chosen)) { $failures += 'incident save moved the original' }
+    $saved2 = Save-Incident @($chosen) (Join-Path $tmpRoot 'Incidents') 'Test: one' '' $null
+    if ((Split-Path -Leaf $saved2) -ne 'Test- one (2)') { $failures += "incident unique name: $saved2" }
+    $iw = Show-IncidentWindow @($chosen)
+    if (@($iw.Files).Count -ne 6 -or @($iw.FilesPlain).Count -ne 1 -or $iw.Name -ne '2026-12-28 1015 incident') { $failures += "incident window: $(@($iw.Files).Count)/$(@($iw.FilesPlain).Count)/$($iw.Name)" }
+    Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+
     $ck = Show-CheckWindow
     if ($ck -notmatch '1 thing\(s\) need attention') { $failures += 'check: summary missing' }
     if ($ck -notmatch 'Camera: No answer' -or $ck -notmatch 'Is Station Mode on\?') { $failures += 'check: camera line or hints missing' }
@@ -691,7 +1676,8 @@ try {
         'Check'        { Show-CheckWindow }
         'OpenFootage'  { Invoke-OpenFootage }
         'OpenLog'      { Invoke-OpenLog }
-        'OpenSettings' { Invoke-OpenSettings }
+        'OpenSettings' { Show-SettingsWindow }
+        'Incident'     { Invoke-IncidentFromExplorer $File }
         'SyncNow'      {
             [void](Start-SyncNow)
             Show-Message 'Sync started. If the camera is reachable (engine running, Wi-Fi connected), new clips start copying now.'

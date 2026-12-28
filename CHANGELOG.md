@@ -3,6 +3,81 @@
 All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.4.0 (2026-12-28)
+
+### Added
+- **Settings window** (Start menu > Settings, or the status window). It covers
+  the camera address with **Find camera**, footage folder, folder layout,
+  size/age/free-space limits, incidents folder, notifications and the update
+  check, and checks each value before saving. Settings it doesn't show are
+  kept. **Edit settings file...** opens the file for advanced options.
+- **Date folders.** New installs file clips as `2026-12-28\Driving`,
+  `\Parking`, `\Locked` and `\Photos` (`FolderLayout = 'ByDate'`). Existing
+  installs keep the camera layout until switched in Settings, which offers to
+  move existing footage into date folders (`-Reorganize`). Nothing is
+  deleted, and files without a VIOFO-style name are left alone. Pruning
+  removes day folders it empties.
+- **Save as dashcam incident** in File Explorer's right-click menu for
+  `.mp4`, `.ts` and `.jpg`, added per user with no admin rights and removed on
+  uninstall. It copies the chosen clips, optionally with the other cameras'
+  clips from the same moment and the clips just before and after, plus a
+  notes file, into the incidents folder (`IncidentDir`, default
+  `Documents\Dashcam incidents`). Or it packs them into a password-protected
+  7-Zip archive (AES-256, file names hidden) if 7-Zip is installed. The
+  password is never stored. Several selected files open one window. Incidents
+  never count toward the limits and are never deleted, even if the incidents
+  folder is inside the footage folder.
+- **Camera finder** (`-FindCamera`): scans this PC's networks, and the
+  configured camera's network, for a VIOFO file listing. Used by the
+  installer and the Settings window. It works before setup.
+- **Size and time left while copying.** The status window shows "Copying 10
+  of 296 · (clip name)", then "165 of 208 MB (79%) · 2.6 MB/s · 17 s left for
+  this clip · about 6 h for all 287 still to copy". The bar now also moves
+  within each clip. The size comes from the camera: from a HEAD request,
+  from the download's own headers (saved as `<clip>.partial.hdr` while
+  copying) for cameras that refuse HEAD requests, or approximately from the
+  camera's file list ("about 208 MB").
+- **Opt-in update check** (`CheckForUpdates`, off by default). Once a week,
+  while the car is away, it reads this project's latest GitHub release.
+  When a newer version exists it shows a notification, a **Get update**
+  button that opens only this project's release page, and a line in Check
+  setup. It never downloads or installs anything.
+
+### Changed
+- **Modern look for the status window**, in a Windows 11 style:
+  - a header with the icon, version and a coloured camera-status line,
+  - white cards on a light background,
+  - a slim blue progress bar (it slides while waiting, turns green when done),
+  - a blue **Sync now** button and flat secondary buttons on one row,
+  - quieter labels.
+
+  The buttons are pinned to the bottom edge and stay visible when the window
+  is made small; the cards scroll instead. The Refresh button is gone: the
+  window updates itself every 30 seconds, and F5 still refreshes. The other windows use the same flat buttons on a
+  white background.
+- The installer can search for the camera, asks about the update check, and
+  adds the right-click entry (7 steps).
+- GitHub Actions: `actions/checkout@v5` and `actions/setup-python@v6`
+  (Node.js 24).
+
+### Fixed
+- **Cameras that refuse HEAD requests** (seen on an A229 Plus): the "clip
+  grew while recording" check now falls back to the size in the camera's file
+  list, so it works on these cameras too.
+
+### Tests
+- The simulated camera can refuse HEAD requests (`MOCK_NO_HEAD=1`), like the
+  A229 Plus.
+- 92 end-to-end tests (26 new): date folders, the size and age limits with
+  date folders and an incidents folder, moving existing footage, the camera
+  finder, and the update check (found, weekly, off). Self-test checks for the
+  Settings window, saving settings, choosing incident clips, saving
+  incidents and unique names. Encrypted incidents were tested against 7-Zip
+  24.09 (contents encrypted, names hidden, wrong password refused).
+- The Windows self-test also saves pictures of every window
+  (`-ScreenshotDir`). GitHub Actions keeps them as the `window-pictures`
+  download, so design changes can be checked.
+
 ## 1.3.2 (2026-12-28)
 
 ### Added

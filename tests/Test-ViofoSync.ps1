@@ -315,6 +315,114 @@ try {
     Assert ($r.Output -match 'Saved to .+ \(\d+ MB at [\d.,]+ MB/s\)' -and $r.Output -match 'average [\d.,]+ MB/s') 'log shows each file speed and the average'
     $lr = Get-LastRun
     Assert ($lr.Backlog -eq 0 -and $lr.CameraLost -eq $false -and $lr.Downloaded -eq 3 -and $lr.TodayCopied -ge 6) 'backlog cleared, today count adds up'
+    Assert ((Get-Progress).CurrentSize -eq 1000) 'progress records the size of the clip being copied (last: the 1000-byte photo)'
+
+    Write-Host "`nDate folders (FolderLayout = ByDate)"
+    if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; $server = $null }
+    $cam3 = Join-Path $work 'camera3'
+    $dest3 = Join-Path $work 'footage3'
+    New-Item -ItemType Directory -Force -Path $dest3 | Out-Null
+    $d1 = (Get-Date).AddDays(-2); $d2 = (Get-Date).AddDays(-1)
+    $lockedName = $d1.ToString('yyyy_MMdd_HHmmss') + '_D001F.MP4'
+    $driveName  = $d2.ToString('yyyy_MMdd_HHmmss') + '_D002F.MP4'
+    $driveRear  = $d2.ToString('yyyy_MMdd_HHmmss') + '_D002R.MP4'
+    $parkName   = $d2.AddHours(1).ToString('yyyy_MMdd_HHmmss') + '_D003P.MP4'
+    $photoName  = $d2.ToString('yyyy_MMdd_HHmmss') + '_D004F.JPG'
+    foreach ($rel in @("Movie/RO/$lockedName", "Movie/$driveName", "Movie/$driveRear", "Movie/Parking/$parkName", "Photo/$photoName")) {
+        $full = Join-Path $cam3 "DCIM/$rel"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+        [IO.File]::WriteAllBytes($full, (New-Object byte[] 300000))
+    }
+    '{"tag_name":"v9.9.9","html_url":"https://github.com/PreBurntToast/viofo-sync-windows/releases/tag/v9.9.9"}' |
+        Set-Content -LiteralPath (Join-Path $cam3 'latest.json') -Encoding ASCII
+    $port3 = $port + 2
+    $server = Start-MockCamera $cam3 $port3
+    $incidents = Join-Path $dest3 'My incidents'
+    New-Item -ItemType Directory -Force -Path $incidents | Out-Null
+    $savedIncident = (Get-Date).AddDays(-90).ToString('yyyy_MMdd_HHmmss') + '_I001F.MP4'
+    [IO.File]::WriteAllBytes((Join-Path $incidents $savedIncident), (New-Object byte[] 5000000))
+    $cfg3 = Write-Config 0 "    FolderLayout = 'ByDate'`r`n    IncidentDir = '$($incidents -replace "'", "''")'`r`n    MaxAgeDays = 30" $dest3 $port3
+    $r = Invoke-Sync $cfg3
+    $day1 = $d1.ToString('yyyy-MM-dd'); $day2 = $d2.ToString('yyyy-MM-dd')
+    Assert (Test-Path (Join-Path $dest3 "$day1/Locked/$lockedName")) 'locked clip goes to <date>\Locked'
+    Assert ((Test-Path (Join-Path $dest3 "$day2/Driving/$driveName")) -and (Test-Path (Join-Path $dest3 "$day2/Driving/$driveRear"))) 'front and rear clips go to <date>\Driving'
+    Assert (Test-Path (Join-Path $dest3 "$day2/Parking/$parkName")) 'parking clip goes to <date>\Parking'
+    Assert (Test-Path (Join-Path $dest3 "$day2/Photos/$photoName")) 'photo goes to <date>\Photos'
+    Assert (-not (Test-Path (Join-Path $dest3 'Movie'))) 'no camera-style Movie folder created'
+    Assert (Test-Path (Join-Path $incidents $savedIncident)) 'saved incident older than MaxAgeDays is never deleted'
+    $st = (Invoke-Sync $cfg3 -Extra @('-StatusJson', '-SkipCamera')).Output | ConvertFrom-Json
+    Assert ($st.ClipCount -eq 4 -and $st.LockedCount -eq 1 -and $st.FolderLayout -eq 'ByDate') 'status counts date-layout clips and locked clips, not incidents'
+
+    Write-Host "`nSize limit in date folders removes emptied day folders"
+    $cfg3b = Write-Config 0.0008 "    FolderLayout = 'ByDate'`r`n    IncidentDir = '$($incidents -replace "'", "''")'" $dest3 $port3
+    $r = Invoke-Sync $cfg3b
+    Assert (Test-Path (Join-Path $dest3 "$day1/Locked/$lockedName")) 'locked clip kept in date layout'
+    Assert (-not (Test-Path (Join-Path $dest3 "$day2/Driving"))) 'emptied Driving folder removed'
+    Assert (Test-Path (Join-Path $incidents $savedIncident)) 'incident untouched by the size limit'
+
+    Write-Host "`nMove existing footage into date folders"
+    $dest4 = Join-Path $work 'footage4'
+    foreach ($rel in @("Movie/RO/$lockedName", "Movie/$driveName", "Movie/Parking/$parkName", "Photo/$photoName")) {
+        $full = Join-Path $dest4 $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+        [IO.File]::WriteAllBytes($full, (New-Object byte[] 1000))
+    }
+    [IO.File]::WriteAllBytes((Join-Path $dest4 'notes.MP4'), (New-Object byte[] 10))
+    $cfg4 = Write-Config 0 "    FolderLayout = 'ByDate'" $dest4 $port3
+    $r = Invoke-Sync $cfg4 -Extra @('-Reorganize')
+    $ro = $r.Output.Substring($r.Output.IndexOf('{')) | ConvertFrom-Json
+    Assert ($ro.Moved -eq 4 -and $ro.Skipped -eq 0) 'moved all 4 clips'
+    Assert ((Test-Path (Join-Path $dest4 "$day1/Locked/$lockedName")) -and (Test-Path (Join-Path $dest4 "$day2/Parking/$parkName")) -and (Test-Path (Join-Path $dest4 "$day2/Photos/$photoName"))) 'RO, Parking and Photo mapped to Locked, Parking and Photos'
+    Assert (-not (Test-Path (Join-Path $dest4 'Movie')) -and -not (Test-Path (Join-Path $dest4 'Photo'))) 'old camera folders removed once empty'
+    Assert (Test-Path (Join-Path $dest4 'notes.MP4')) 'files without a VIOFO-style name left alone'
+    $r = Invoke-Sync (Write-Config 0 '' $dest4 $port3) -Extra @('-Reorganize')
+    Assert ($r.ExitCode -eq 1 -and $r.Output -match "Set it to 'ByDate'") 'refuses to reorganize while the camera layout is selected'
+
+    Write-Host "`nCamera finder"
+    $r = Invoke-Sync (Join-Path $work 'no-such-config.psd1') -Extra @('-FindCamera', '-ScanPrefix', '127.0.0', '-ScanPort', "$port3")
+    $fc = $r.Output | ConvertFrom-Json
+    Assert (@($fc.Found | Where-Object { $_.IP -eq '127.0.0.1' -and $_.Port -eq $port3 }).Count -eq 1) 'finds the camera without any settings'
+
+    Write-Host "`nUpdate check (opt-in)"
+    $cfg5 = Write-Config 0 "    FolderLayout = 'ByDate'`r`n    CheckForUpdates = `$true" $dest3 ($port3 + 50)
+    $env:VIOFO_SYNC_TEST_UPDATE_URL = "http://127.0.0.1:$port3/latest.json"
+    $env:VIOFO_SYNC_TEST_UPDATE_NOW = '1'
+    try { $r = Invoke-Sync $cfg5 } finally { Remove-Item Env:VIOFO_SYNC_TEST_UPDATE_URL; Remove-Item Env:VIOFO_SYNC_TEST_UPDATE_NOW }
+    $st = (Invoke-Sync $cfg5 -Extra @('-StatusJson', '-SkipCamera')).Output | ConvertFrom-Json
+    Assert ($st.Update.Available -eq $true -and $st.Update.Latest -eq '9.9.9' -and $st.Update.Url -like 'https://github.com/PreBurntToast/viofo-sync-windows/*') 'finds a newer release and its page'
+    $ck = (Invoke-Sync $cfg5 -Extra @('-CheckJson')).Output | ConvertFrom-Json
+    Assert (@($ck | Where-Object { $_.Name -eq 'Updates' -and $_.Result -eq 'Warning' -and $_.Detail -match '9\.9\.9' }).Count -eq 1) 'Check setup mentions the new version'
+    $reqs = Get-Content -LiteralPath $reqLog
+    Assert (@($reqs | Where-Object { $_ -match 'latest\.json' }).Count -eq 1) 'checked once'
+    $env:VIOFO_SYNC_TEST_UPDATE_URL = "http://127.0.0.1:$port3/latest.json"
+    try { $r = Invoke-Sync $cfg5 } finally { Remove-Item Env:VIOFO_SYNC_TEST_UPDATE_URL }
+    $reqs = Get-Content -LiteralPath $reqLog
+    Assert (@($reqs | Where-Object { $_ -match 'latest\.json' }).Count -eq 1) 'not checked again within a week'
+    $env:VIOFO_SYNC_TEST_UPDATE_URL = "http://127.0.0.1:$port3/latest.json"
+    $env:VIOFO_SYNC_TEST_UPDATE_NOW = '1'
+    try { $r = Invoke-Sync (Write-Config 0 "    FolderLayout = 'ByDate'" $dest3 ($port3 + 50)) } finally { Remove-Item Env:VIOFO_SYNC_TEST_UPDATE_URL; Remove-Item Env:VIOFO_SYNC_TEST_UPDATE_NOW }
+    $reqs = Get-Content -LiteralPath $reqLog
+    Assert (@($reqs | Where-Object { $_ -match 'latest\.json' }).Count -eq 1) 'never checks when the setting is off'
+
+    Write-Host "`nA camera that refuses HEAD requests (like some real VIOFO firmware)"
+    if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; $server = $null }
+    $cam6 = Join-Path $work 'camera6'
+    $dest6 = Join-Path $work 'footage6'
+    New-Item -ItemType Directory -Force -Path (Join-Path $cam6 'DCIM/Movie'), $dest6 | Out-Null
+    $nh = (Get-Date).AddHours(-2).ToString('yyyy_MMdd_HHmmss') + '_N001F.MP4'
+    [IO.File]::WriteAllBytes((Join-Path $cam6 "DCIM/Movie/$nh"), (New-Object byte[] 3000000))
+    $port6 = $port + 6
+    $env:MOCK_NO_HEAD = '1'
+    try { $server = Start-MockCamera $cam6 $port6 } finally { Remove-Item Env:MOCK_NO_HEAD }
+    $cfg6 = Write-Config 0 '' $dest6 $port6
+    $r = Invoke-Sync $cfg6
+    Assert (Test-Path (Join-Path $dest6 "Movie/$nh")) 'clip still downloads'
+    $pg = Get-Progress
+    Assert ($pg.CurrentSize -eq 2097152 -and $pg.SizeApprox -eq $true) 'clip size taken from the file list (approximate)'
+    Assert (@(Get-ChildItem -LiteralPath $dest6 -Recurse -File | Where-Object { $_.Name -like '*.hdr' -or $_.Name -like '*.partial*' }).Count -eq 0) 'no header or partial files left behind'
+    $fs = [IO.File]::Open((Join-Path $cam6 "DCIM/Movie/$nh"), 'Append'); $fs.Write((New-Object byte[] 3000000), 0, 3000000); $fs.Close()
+    $r = Invoke-Sync $cfg6
+    Assert ($r.Output -match 'fetching again' -and (Get-Item (Join-Path $dest6 "Movie/$nh")).Length -eq 6000000) 'a grown clip is still fetched again, using the file list size'
 }
 finally {
     if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }

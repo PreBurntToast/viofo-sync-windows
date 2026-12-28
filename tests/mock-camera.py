@@ -15,6 +15,9 @@ An optional 4th argument N makes the "camera" disappear (the server exits)
 after it has served N complete file downloads, to imitate Wi-Fi dropping
 when parking mode starts.
 
+Set the environment variable MOCK_NO_HEAD=1 to refuse HEAD requests, like
+some real cameras do.
+
 Usage: python3 mock-camera.py ROOT_DIR PORT REQUEST_LOG [N]
 """
 import http.server
@@ -46,6 +49,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_HEAD(self):
+        if os.environ.get("MOCK_NO_HEAD") == "1":
+            with open(LOG_PATH, "a") as log:
+                log.write(f"HEAD {self.path} (refused)\n")
+            self.send_response(501)
+            self.end_headers()
+            return
         self.respond(head=True)
 
     def do_GET(self):

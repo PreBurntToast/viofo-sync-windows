@@ -20,7 +20,7 @@ Locked/emergency clips are never deleted.
 > that bash script in PowerShell for Windows and adds a few features. If you
 > use macOS or Linux, use the original.
 
-Current version: **1.3.2** ([changelog](CHANGELOG.md)). Tested with a VIOFO
+Current version: **1.4.0** ([changelog](CHANGELOG.md)). Tested with a VIOFO
 A229 Plus. It should also work with other VIOFO cameras that support Wi-Fi
 Station Mode (A229 Pro/Ultra, A329, A139, A119 Mini 2). Reports for other
 models are welcome.
@@ -155,12 +155,14 @@ icacls D:\Dashcam /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "SYSTEM:(O
    file.
 3. **Unzip it and double-click `Install.cmd`.** If Windows asks whether to run
    it, choose **Run**. The installer:
-   - asks for the camera address,
+   - can search your network for the camera (or you type its address),
    - opens a window to choose (or create) the footage folder,
    - asks how much footage to keep (by size and/or age),
+   - asks whether to check for new versions once a week (off unless you say yes),
    - offers to stop the PC sleeping while plugged in,
    - turns on automatic sync (checks every minute while you're signed in),
    - adds **VIOFO Sync** to the Start menu (and optionally the desktop),
+   - adds **Save as dashcam incident** to File Explorer's right-click menu,
    - checks everything and explains anything that needs attention.
 
    No administrator rights are needed. To update later, download the new
@@ -175,11 +177,11 @@ Everything is in the Start menu under **VIOFO Sync**:
 
 | Shortcut | What it does |
 |---|---|
-| **VIOFO Sync** | Status window: whether the camera is connected, the last sync, clips copied today, clips still waiting on the camera, storage used and free. While a sync runs it shows live progress ("Copying 3 of 12 ... 87 MB so far, 9.4 MB/s") and then the result with the average speed. It has buttons for everything below. |
+| **VIOFO Sync** | Status window: whether the camera is connected, the last sync, clips copied today, clips still waiting on the camera, storage used and free. While a sync runs it shows live progress ("165 of 208 MB (79%) · 2.6 MB/s · 17 s left for this clip · about 6 h for all 287 still to copy") and then the result with the average speed. It has buttons for everything below. |
 | **Open dashcam footage** | Opens the footage folder in File Explorer |
 | **Sync now** | Looks for the camera and copies new clips straight away (progress shows in the status window) |
 | **Check setup** | Checks the camera connection, footage folder, automatic sync and sleep settings, with plain-English tips for anything wrong |
-| **Settings** | Opens the settings file in Notepad |
+| **Settings** | Settings window: camera address (with **Find camera**), footage folder, folder layout, size/age/free-space limits, incidents folder, notifications and the update check. **Edit settings file...** opens the full file for advanced options. |
 | **View sync log** | Shows exactly what each sync did |
 | **Uninstall VIOFO Sync** | Removes the program (your footage is kept) |
 
@@ -188,12 +190,53 @@ offline before everything was copied (normal, since the rest copies on later
 trips), and when no new footage has arrived for several days. Each can be
 turned off in Settings.
 
-Footage is saved with the camera's own folder layout: `Movie\` (driving),
-`Movie\Parking\`, `Movie\RO\` (locked) and `Photo\`.
+### Where footage goes
 
-To change the footage folder, edit `DestDir` in Settings, then move your
-existing footage into the new folder. Do this while the car is away, so no
-sync runs in the middle of the move.
+New installs file clips by date:
+
+```
+D:\Dashcam\2026-12-28\Driving\   front and rear clips while driving
+                     \Parking\   parking-mode clips
+                     \Locked\    emergency (locked) clips - never deleted
+                     \Photos\    photos
+```
+
+Installs from before 1.4 keep the camera's own layout (`Movie\`,
+`Movie\RO\`, `Movie\Parking\`, `Photo\`). To switch, choose **By date** in
+Settings. It offers to move your existing footage into date folders (nothing
+is deleted).
+
+### Saving an incident
+
+Right-click one or more clips in File Explorer and choose **Save as dashcam
+incident** (on Windows 11, under **Show more options**). The window:
+
+- adds the other cameras' clips from the same moment (rear, interior) and the
+  clip just before and after, if you want them,
+- lets you add notes (what happened, where, other vehicles),
+- **copies** the clips (the originals stay put) into your incidents folder,
+  default `Documents\Dashcam incidents`, with a notes file,
+- can instead pack them into a **password-protected 7-Zip archive
+  (AES-256, file names hidden)** if [7-Zip](https://www.7-zip.org/) is
+  installed. VIOFO Sync never stores the password, so keep it in your
+  password manager.
+
+Saved incidents never count toward the size or age limits and are never
+deleted by VIOFO Sync.
+
+### Updates
+
+If you turn on **Check for new versions once a week** (installer or
+Settings), VIOFO Sync reads this project's GitHub releases page once a week
+while the car is away. When there's a new version, you get a notification and
+a **Get update** button in the status window that opens the release page.
+VIOFO Sync never downloads or installs anything itself: you download the
+new version and run `Install.cmd`, which keeps your settings. It's off unless
+you turn it on, and it's the only time VIOFO Sync contacts the internet.
+
+To change the footage folder, choose a new one in Settings, then move your
+existing footage into it while the car is away, so no sync runs in the
+middle of the move.
 
 <details>
 <summary>Command-line equivalents</summary>
@@ -207,6 +250,8 @@ sync runs in the middle of the move.
 | Turn automatic sync off / on | `Disable-ScheduledTask -TaskName 'VIOFO Sync'` / `Enable-ScheduledTask -TaskName 'VIOFO Sync'` |
 | Log | `notepad "$env:LOCALAPPDATA\viofo-sync\sync.log"` |
 | Settings | `notepad "$env:APPDATA\viofo-sync\config.psd1"` |
+| Find the camera on your network | `... viofo-sync.ps1 -FindCamera` |
+| Move existing clips into date folders | `... viofo-sync.ps1 -Reorganize` (with `FolderLayout = 'ByDate'`) |
 | Install with another interval | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -IntervalMinutes 5` |
 
 </details>
@@ -245,7 +290,7 @@ The script keeps a list of clips it has copied, so a clip deleted on the PC
 isn't downloaded again while it's still on the SD card.
 
 Only video files with a VIOFO-style name count toward the size limit or are
-ever deleted. Other files in the folder are left alone, and `-Status`
+ever deleted, and never ones in the incidents folder. Other files in the folder are left alone, and `-Status`
 reports them.
 
 The camera's SD card is never changed. The camera keeps managing it with its
@@ -259,6 +304,9 @@ own loop recording.
 | `CamPort` | `80` | Camera web server port |
 | `DestDir` | (required) | Footage folder: a local drive, an external drive or a `\\server\share` path |
 | `MaxFolderGB` | `0` (installer suggests 500) | Size limit for the footage folder. Oldest unlocked clips are deleted past it. `0` turns it off |
+| `FolderLayout` | `'ByDate'` (new installs) / `'Camera'` (older installs) | How clips are filed: by date, or in the camera's own layout |
+| `IncidentDir` | `Documents\Dashcam incidents` | Where saved incidents go. Never counted toward the limits or deleted |
+| `CheckForUpdates` | `$false` | Check this project's GitHub releases once a week (never downloads anything) |
 | `MaxAgeDays` | `0` | Delete unlocked clips older than this many days, by recording time. Works alongside `MaxFolderGB`. `0` turns it off |
 | `MinFreeGB` / `TargetFreeGB` | `20` / `30` | If the drive's free space drops below `MinFreeGB`, delete oldest clips until it's back to `TargetFreeGB`. `MinFreeGB = 0` turns it off |
 | `StaleDays` | `5` | Show a notification after this many days with no new footage |
@@ -301,7 +349,9 @@ See [`config.example.psd1`](config.example.psd1).
 `tests/Test-ViofoSync.ps1` runs the script against a simulated camera
 (`tests/mock-camera.py`, which needs Python 3). The tests cover downloading,
 the download order, interrupted syncs and the backlog, status and check
-output, the size and age limits, locked-clip protection, not downloading again, re-fetching
+output, date folders and moving existing footage into them, the camera
+finder, the update check, the size and age limits, locked-clip and incident
+protection, not downloading again, re-fetching
 grown clips, never calling delete links, refusing hostile files, the
 file-size cap, the low-disk stop and offline behaviour.
 
@@ -311,9 +361,10 @@ powershell -ExecutionPolicy Bypass -File .\tests\Test-ViofoSync.ps1
 
 GitHub Actions runs the same tests on Windows for every push, in both
 Windows PowerShell 5.1 and PowerShell 7. It also runs
-`viofo-sync-ui.ps1 -Action SelfTest`, which builds the status and Check setup
-windows with sample data (without showing them) and checks what they would
-display.
+`viofo-sync-ui.ps1 -Action SelfTest`, which builds the status, Check setup,
+Settings and Save as incident windows with sample data (without showing
+them), checks what they would display, and tests saving settings and
+incidents.
 
 ## Differences from the original
 

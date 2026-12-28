@@ -25,6 +25,15 @@
     Run a connection and setup check and print a plain-English checklist.
     -CheckJson prints the same as JSON (used by the Check setup window).
 
+.PARAMETER FindCamera
+    Search this PC's local networks (and the configured camera's network) for
+    a VIOFO camera and print what was found as JSON. Works before setup.
+
+.PARAMETER Reorganize
+    Move clips stored in the camera's folder layout (Movie, Movie\RO, ...)
+    into date folders (2026-12-28\Driving, ...\Locked, ...). Only when
+    FolderLayout is 'ByDate'. Prints a JSON summary.
+
 .PARAMETER ConfigPath
     Use this config file instead of the default
     (%APPDATA%\viofo-sync\config.psd1, then config.psd1 next to this script).
@@ -40,10 +49,14 @@ param(
     [switch]$SkipCamera,
     [switch]$Check,
     [switch]$CheckJson,
+    [switch]$FindCamera,
+    [switch]$Reorganize,
+    [string[]]$ScanPrefix,      # -FindCamera: extra /24 networks to scan, e.g. 192.168.10
+    [int]$ScanPort = 0,         # -FindCamera: port to try (default: CamPort or 80)
     [string]$ConfigPath
 )
 
-$ViofoSyncVersion = '1.3.2'
+$ViofoSyncVersion = '1.4.0'
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -64,8 +77,74 @@ if (-not $ConfigPath) {
         $ConfigPath = Join-Path $PSScriptRoot 'config.psd1'
     }
 }
+# ---------------------------------------------------------------------------
+# Camera finder (works without settings, so the installer can use it)
+# ---------------------------------------------------------------------------
+
+function Test-ViofoListing([string]$Ip, [int]$Port) {
+    try {
+        $req = [System.Net.WebRequest]::Create("http://${Ip}:$Port/DCIM/")
+        $req.Proxy = $null
+        $req.Timeout = 4000
+        $req.ReadWriteTimeout = 4000
+        $resp = $req.GetResponse()
+        try {
+            $reader = New-Object System.IO.StreamReader($resp.GetResponseStream())
+            $body = $reader.ReadToEnd()
+        } finally { $resp.Close() }
+        return ($body -match '(?i)<td' -and $body -match '(?i)Movie|Photo')
+    } catch { return $false }
+}
+
+function Find-ViofoCamera([string[]]$Prefixes, [int]$Port) {
+    # Try a TCP connection to every address of each /24 network at once, then
+    # ask the ones that answer for a VIOFO-style /DCIM listing.
+    $found = New-Object System.Collections.Generic.List[object]
+    foreach ($prefix in ($Prefixes | Select-Object -Unique)) {
+        $attempts = @()
+        foreach ($i in 1..254) {
+            $ip = "$prefix.$i"
+            $client = New-Object System.Net.Sockets.TcpClient
+            $attempts += [pscustomobject]@{ Ip = $ip; Client = $client; Task = $client.ConnectAsync($ip, $Port) }
+        }
+        $deadline = (Get-Date).AddMilliseconds(1500)
+        while ((Get-Date) -lt $deadline -and @($attempts | Where-Object { -not $_.Task.IsCompleted }).Count -gt 0) {
+            Start-Sleep -Milliseconds 50
+        }
+        $open = @($attempts | Where-Object { $_.Task.IsCompleted -and -not $_.Task.IsFaulted -and -not $_.Task.IsCanceled -and $_.Client.Connected })
+        foreach ($a in $attempts) { try { $a.Client.Close() } catch { } }
+        foreach ($a in $open) {
+            if (Test-ViofoListing $a.Ip $Port) { $found.Add([pscustomobject]@{ IP = $a.Ip; Port = $Port }) }
+        }
+    }
+    return $found.ToArray()
+}
+
+if ($FindCamera) {
+    $prefixes = @()
+    $port = 80
+    if (Test-Path -LiteralPath $ConfigPath) {
+        try {
+            $c = Import-PowerShellDataFile -LiteralPath $ConfigPath
+            if ($c.CamPort) { $port = [int]$c.CamPort }
+            if ("$($c.CamIP)" -match '^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$') { $prefixes += $Matches[1] }
+        } catch { }
+    }
+    if ($ScanPort -gt 0) { $port = $ScanPort }
+    if ([Environment]::OSVersion.Platform -eq 'Win32NT' -and (Get-Command Get-NetIPAddress -ErrorAction SilentlyContinue)) {
+        foreach ($a in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
+            if ($a.IPAddress -like '127.*' -or $a.IPAddress -like '169.254.*') { continue }
+            if ($a.IPAddress -match '^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$') { $prefixes += $Matches[1] }
+        }
+    }
+    foreach ($p in @($ScanPrefix)) { if ($p -match '^\d{1,3}\.\d{1,3}\.\d{1,3}$') { $prefixes += $p } }
+    $result = @(Find-ViofoCamera $prefixes $port)
+    ConvertTo-Json -InputObject ([pscustomobject]@{ Scanned = @($prefixes | Select-Object -Unique | ForEach-Object { "$_.0/24" }); Found = $result }) -Depth 4
+    exit 0
+}
+
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
-    if ($StatusJson -or $CheckJson) {
+    if ($StatusJson -or $CheckJson -or $Reorganize) {
         [pscustomobject]@{ Error = "Settings file not found. Run the installer first." } | ConvertTo-Json
         exit 1
     }
@@ -104,6 +183,13 @@ $ReserveGB       = [double](Get-Setting 'ReserveGB' 5)
 $NotifyCopied    = [bool](Get-Setting 'NotifyCopied' $true)
 $NotifyIncomplete = [bool](Get-Setting 'NotifyIncomplete' $true)
 $NotifyStale     = [bool](Get-Setting 'NotifyStale' $true)
+# 'ByDate' (2026-12-28\Driving, ...\Locked) or 'Camera' (Movie, Movie\RO).
+# Settings files from before 1.4 have no FolderLayout and keep the camera layout.
+$FolderLayout    = [string](Get-Setting 'FolderLayout' 'Camera')
+if (@('ByDate', 'Camera') -notcontains $FolderLayout) { $FolderLayout = 'Camera' }
+$IncidentDir     = [string](Get-Setting 'IncidentDir' ' ')
+$IncidentDir     = $IncidentDir.Trim()
+$CheckForUpdates = [bool](Get-Setting 'CheckForUpdates' $false)
 
 # Only plain media files are ever downloaded. File types that Windows or
 # Explorer can act on just by being in a folder (shortcuts, desktop.ini, ...)
@@ -157,6 +243,10 @@ $LastNewFile = Join-Path $StateDir 'last-new-footage' # touched whenever a clip 
 $AgePruneMarker = Join-Path $StateDir 'last-age-prune'
 $LastRunFile = Join-Path $StateDir 'last-run.json'      # summary of the last sync, for the status window
 $ProgressFile = Join-Path $StateDir 'progress.json'     # what the current/last run is doing, for live progress
+$UpdateFile  = Join-Path $StateDir 'update.json'        # result of the weekly update check (opt-in)
+$ProjectRepo = 'PreBurntToast/viofo-sync-windows'
+$UpdateUrl   = "https://api.github.com/repos/$ProjectRepo/releases/latest"
+if ($env:VIOFO_SYNC_TEST_UPDATE_URL) { $UpdateUrl = $env:VIOFO_SYNC_TEST_UPDATE_URL }
 $Timeout     = 5
 $NullDevice  = if ([Environment]::OSVersion.Platform -eq 'Win32NT') { 'NUL' } else { '/dev/null' }
 
@@ -246,11 +336,19 @@ function Get-RecordTime([IO.FileInfo]$File) {
     return $File.LastWriteTime
 }
 
+# Saved incidents must never count toward the limits or be deleted, even if
+# the incidents folder was put inside the footage folder.
+$IncidentFull = $null
+if ($IncidentDir -and [IO.Path]::IsPathRooted($IncidentDir)) {
+    $IncidentFull = [IO.Path]::GetFullPath($IncidentDir).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+}
+
 function Get-VideoFiles {
     if (-not (Test-Path -LiteralPath $DestDir)) { return @() }
     $exts = $PruneExtensions | ForEach-Object { $_.ToUpperInvariant() }
     return @(Get-ChildItem -LiteralPath $DestDir -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $exts -contains $_.Extension.ToUpperInvariant() })
+        Where-Object { $exts -contains $_.Extension.ToUpperInvariant() -and
+                       -not ($IncidentFull -and $_.FullName.StartsWith($IncidentFull, [StringComparison]::OrdinalIgnoreCase)) })
 }
 
 # Dashcam clips managed by this tool (video files with a VIOFO-style name).
@@ -265,9 +363,29 @@ function Get-TotalBytes($Files) {
 }
 
 function Test-IsLocked([IO.FileInfo]$File) {
-    # Anything inside a folder named RO is an emergency/locked clip.
+    # Anything inside a folder named RO (camera layout) or Locked (date
+    # layout) is an emergency/locked clip.
     $rel = $File.FullName.Substring($DestDir.Length)
-    return @($rel -split '[\\/]' | Where-Object { $_ -ieq 'RO' }).Count -gt 0
+    return @($rel -split '[\\/]' | Where-Object { $_ -ieq 'RO' -or $_ -ieq 'Locked' }).Count -gt 0
+}
+
+# Where a clip is stored on the PC. Group: 0 locked, 1 driving, 2 parking, 3 photos/other.
+$GroupFolders = @('Locked', 'Driving', 'Parking', 'Photos')
+function Get-DateTarget([string]$Name, [int]$Group, $FallbackTime = $null) {
+    $t = Get-NameTime $Name
+    if ($null -eq $t) { $t = $FallbackTime }
+    $day = 'Undated'
+    if ($null -ne $t) { $day = $t.ToString('yyyy-MM-dd') }
+    return Join-Path (Join-Path (Join-Path $DestDir $day) $GroupFolders[$Group]) $Name
+}
+
+function Get-ClipGroup([string[]]$Segments, [string]$Name) {
+    $up = @($Segments | ForEach-Object { $_.ToUpperInvariant() })
+    $ext = [IO.Path]::GetExtension($Name).ToUpperInvariant()
+    if ($up -contains 'RO' -or $up -contains 'LOCKED') { return 0 }
+    if ($PruneExtensions -notcontains $ext) { return 3 }
+    if ($up -contains 'PARKING') { return 2 }
+    return 1
 }
 
 function Test-SafePath([string]$Target) {
@@ -344,6 +462,16 @@ function Get-RunStateEarly {
     return $null
 }
 
+function Get-UpdateInfoEarly {
+    if (-not (Test-Path -LiteralPath $UpdateFile)) { return $null }
+    try { $u = Get-Content -LiteralPath $UpdateFile -Raw | ConvertFrom-Json } catch { return $null }
+    $avail = $false
+    if ("$($u.Latest)" -match '^\d+\.\d+(\.\d+)?$' -and "$ViofoSyncVersion" -match '^\d+\.\d+(\.\d+)?$') {
+        $avail = ([version]$u.Latest) -gt ([version]$ViofoSyncVersion)
+    }
+    return [pscustomobject]@{ Checked = $u.Checked; Latest = $u.Latest; Url = $u.Url; Available = $avail }
+}
+
 function Get-ProgressEarly {
     if (Test-Path -LiteralPath $ProgressFile) {
         try { return (Get-Content -LiteralPath $ProgressFile -Raw | ConvertFrom-Json) } catch { }
@@ -385,6 +513,10 @@ function Get-StatusObject([bool]$CheckCamera) {
         LogFile          = $LogFile
         LastRun          = Get-RunStateEarly
         Progress         = Get-ProgressEarly
+        FolderLayout     = $FolderLayout
+        IncidentDir      = $IncidentDir
+        CheckForUpdates  = $CheckForUpdates
+        Update           = Get-UpdateInfoEarly
     }
 }
 
@@ -496,6 +628,20 @@ function Invoke-SetupCheck {
         }
     }
 
+    # Updates (opt-in)
+    if (-not $CheckForUpdates) {
+        $results.Add((New-CheckResult 'Updates' 'Info' 'Update check is off (turn it on in Settings to be told about new versions).'))
+    } else {
+        $u = Get-UpdateInfoEarly
+        if ($u -and $u.Available) {
+            $results.Add((New-CheckResult 'Updates' 'Warning' "Version $($u.Latest) is available (you have $ViofoSyncVersion)." @("Download it from $($u.Url), then run Install.cmd again (your settings are kept).")))
+        } elseif ($u -and $u.Checked) {
+            $results.Add((New-CheckResult 'Updates' 'OK' ("Up to date (checked {0})." -f ([datetime]$u.Checked).ToString('d'))))
+        } else {
+            $results.Add((New-CheckResult 'Updates' 'Info' 'Will check once a week while the car is away.'))
+        }
+    }
+
     # Recent activity
     $last = Get-RunStateEarly
     if ($last) {
@@ -577,7 +723,7 @@ $script:Progress = [ordered]@{
     Started = (Get-Date).ToString('o'); Updated = $null; Phase = 'checking'
     Index = 0; Total = 0; CurrentFile = $null; Partial = $null
     Downloaded = 0; DownloadedLocked = 0; Backlog = 0; CameraLost = $false; StoppedLowSpace = $false; Seconds = 0
-    CopyStarted = $null; CopiedBytes = 0; AvgBytesPerSec = 0
+    CopyStarted = $null; CopiedBytes = 0; AvgBytesPerSec = 0; CurrentSize = $null; SizeApprox = $false
 }
 function Set-SyncProgress([hashtable]$Changes) {
     foreach ($k in $Changes.Keys) { $script:Progress[$k] = $Changes[$k] }
@@ -630,6 +776,19 @@ function Invoke-StaleCheck {
         }
     } elseif (Test-Path -LiteralPath $StaleMarker) {
         Remove-Item -LiteralPath $StaleMarker -Force
+    }
+}
+
+# Removes folders left empty by deleting or moving clips, and their parents up
+# to (never including) the footage folder. Other empty folders are left alone.
+function Remove-EmptiedFolders($Dirs) {
+    foreach ($start in ($Dirs | Sort-Object Length -Descending)) {
+        $d = $start
+        while ($d -and (Test-SafePath $d) -and (Test-Path -LiteralPath $d) -and
+               -not (Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue
+            $d = Split-Path -Parent $d
+        }
     }
 }
 
@@ -701,11 +860,7 @@ function Invoke-Prune {
 
     # Remove folders that this prune emptied (never DestDir itself, never any
     # other empty folder that was already there).
-    foreach ($d in ($touchedDirs | Sort-Object Length -Descending)) {
-        if ((Test-SafePath $d) -and -not (Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue)) {
-            Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue
-        }
-    }
+    Remove-EmptiedFolders $touchedDirs
 
     Write-SyncLog ("Deleted {0} clip(s). Folder: {1}, free space: {2}" -f $deleted, (Format-GB $folderBytes), (Format-GB (Get-FreeBytes $DestRoot)))
 }
@@ -777,9 +932,14 @@ function Save-CamFile([string]$Url, [string]$LocalFile, [string]$Label, [string]
     # --max-filesize refuses oversized files up front when the camera reports
     # the size, and stops the transfer once it passes the limit otherwise.
     $fileStart = Get-Date
+    # -D saves the response headers as the download starts, so the status
+    # window can read the clip's size (Content-Length) even from cameras that
+    # don't answer HEAD requests.
+    $hdr = "$tmp.hdr"
     $speedOut = & $Curl -s -f -R --connect-timeout $Timeout --speed-limit 10240 --speed-time 60 `
-        --max-filesize $MaxFileBytes -w '%{speed_download}' -o $tmp -- $Url 2>$null
+        --max-filesize $MaxFileBytes -w '%{speed_download}' -D $hdr -o $tmp -- $Url 2>$null
     $code = $LASTEXITCODE
+    Remove-Item -LiteralPath $hdr -Force -ErrorAction SilentlyContinue
     $ok = ($code -eq 0) -and (Test-Path -LiteralPath $tmp) -and ((Get-Item -LiteralPath $tmp).Length -gt 0)
     if ($ok -and (Get-Item -LiteralPath $tmp).Length -gt $MaxFileBytes) { $ok = $false; $code = 63 }
     if ($code -eq 63) {
@@ -807,6 +967,20 @@ function Save-CamFile([string]$Url, [string]$LocalFile, [string]$Label, [string]
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     $script:Failed++
     return 'failed'
+}
+
+# Approximate size from the camera's file list row (e.g. "208MB"), used when
+# the camera doesn't report sizes in other ways. $null if none is shown.
+function Get-ListedSize([string]$Row) {
+    $cells = @([regex]::Matches($Row, '(?i)<td[^>]*>(.*?)</td>') | ForEach-Object { $_.Groups[1].Value -replace '<[^>]+>', '' })
+    foreach ($c in ($cells | Select-Object -Skip 1)) {
+        if ($c.Trim() -match '^([\d]+(?:[.,]\d+)?)\s*(B|KB|MB|GB)$') {
+            $n = [double]::Parse($Matches[1].Replace(',', '.'), [Globalization.CultureInfo]::InvariantCulture)
+            $mult = @{ B = 1; KB = 1KB; MB = 1MB; GB = 1GB }[$Matches[2].ToUpperInvariant()]
+            if ($n -gt 0) { return [int64]($n * $mult) }
+        }
+    }
+    return $null
 }
 
 # Walks the camera's folders and returns every file it offers, without
@@ -862,17 +1036,16 @@ function Get-CamFiles([string]$RemotePath, [string]$LocalPath, [int]$Depth = 0) 
         } elseif ($AllowedDownload -notcontains [IO.Path]::GetExtension($item).ToUpperInvariant()) {
             $script:SkippedTypes++
         } else {
-            $segments = @($RemotePath -split '/' | ForEach-Object { $_.ToUpperInvariant() })
-            $ext = [IO.Path]::GetExtension($item).ToUpperInvariant()
             # Download priority: locked clips, then driving, then parking, then photos.
-            if ($segments -contains 'RO') { $group = 0 }
-            elseif ($PruneExtensions -notcontains $ext) { $group = 3 }
-            elseif ($segments -contains 'PARKING') { $group = 2 }
-            else { $group = 1 }
+            $group = Get-ClipGroup @($RemotePath -split '/') $item
+            if ($FolderLayout -eq 'ByDate') {
+                $target = Get-DateTarget $item $group
+                if (-not (Test-SafePath $target)) { continue }
+            }
             $t = Get-NameTime $item
             if ($null -eq $t) { $t = [datetime]::MinValue }
             [pscustomobject]@{
-                Name = $item; Url = "$CamBase$href"; Local = $target; Key = "$RemotePath/$item"
+                Name = $item; Url = "$CamBase$href"; Local = $target; Key = "$RemotePath/$item"; ListedBytes = Get-ListedSize $row
                 Folder = $RemotePath; Group = $group; Time = $t; Refetch = $false
             }
         }
@@ -896,6 +1069,9 @@ function Get-DownloadQueue($Files) {
                 if ($recent -contains $f.Name) {
                     $remoteLen = Get-RemoteLength $f.Url
                     $localLen = (Get-Item -LiteralPath $f.Local).Length
+                    # Cameras that don't answer HEAD: use the file list's (rounded) size,
+                    # with a margin for the rounding.
+                    if ($null -eq $remoteLen -and $f.ListedBytes -and $f.ListedBytes -gt $localLen + 2MB) { $remoteLen = $f.ListedBytes }
                     if ($null -ne $remoteLen -and $remoteLen -gt $localLen) {
                         $f.Refetch = $true
                         $queue.Add($f)
@@ -938,6 +1114,104 @@ function Send-SyncNotification($Run) {
     }
 }
 
+# ---------------------------------------------------------------------------
+# Update check (opt-in, at most once a week; only reads GitHub's release info)
+# ---------------------------------------------------------------------------
+
+function ConvertTo-VersionOrNull([string]$Text) {
+    if ("$Text" -match '(\d+)\.(\d+)(?:\.(\d+))?') {
+        $patch = 0
+        if ($Matches[3]) { $patch = [int]$Matches[3] }
+        return New-Object Version ([int]$Matches[1]), ([int]$Matches[2]), $patch
+    }
+    return $null
+}
+
+function Invoke-UpdateCheck {
+    if (-not $CheckForUpdates) { return }
+    $state = $null
+    if (Test-Path -LiteralPath $UpdateFile) {
+        try { $state = Get-Content -LiteralPath $UpdateFile -Raw | ConvertFrom-Json } catch { }
+    }
+    $force = $env:VIOFO_SYNC_TEST_UPDATE_NOW -eq '1'
+    if (-not $force -and $state -and $state.Checked -and ((Get-Date) - [datetime]$state.Checked).TotalDays -lt 7) { return }
+
+    $json = & $Curl -s -f --max-time 15 -H 'Accept: application/vnd.github+json' -- $UpdateUrl 2>$null
+    $checked = (Get-Date).ToString('o')
+    $notified = $null
+    if ($state -and $state.PSObject.Properties['NotifiedVersion']) { $notified = $state.NotifiedVersion }
+    if ($LASTEXITCODE -ne 0 -or -not $json) {
+        # Offline or GitHub unreachable: try again next week, keep what we knew.
+        $latest = $null; $url = $null
+        if ($state) { $latest = $state.Latest; $url = $state.Url }
+        [pscustomobject]@{ Checked = $checked; Latest = $latest; Url = $url; NotifiedVersion = $notified; Error = 'unreachable' } |
+            ConvertTo-Json | Set-Content -LiteralPath $UpdateFile -Encoding UTF8
+        return
+    }
+    try { $rel = ($json -join "`n") | ConvertFrom-Json } catch { return }
+    $latestVersion = ConvertTo-VersionOrNull $rel.tag_name
+    $url = "https://github.com/$ProjectRepo/releases"
+    # Only ever point people at this project's own release pages.
+    if ("$($rel.html_url)".StartsWith("https://github.com/$ProjectRepo/", [StringComparison]::OrdinalIgnoreCase)) { $url = $rel.html_url }
+    $latestText = $null
+    if ($latestVersion) { $latestText = $latestVersion.ToString() }
+    if ($latestVersion -and $latestVersion -gt (ConvertTo-VersionOrNull $ViofoSyncVersion) -and $notified -ne $latestText) {
+        Write-SyncLog "Update available: VIOFO Sync $latestText ($url)"
+        Send-Notification 'VIOFO Sync update available' "Version $latestText is available. Open VIOFO Sync from the Start menu for the download page." 'Info'
+        $notified = $latestText
+    }
+    [pscustomobject]@{ Checked = $checked; Latest = $latestText; Url = $url; NotifiedVersion = $notified } |
+        ConvertTo-Json | Set-Content -LiteralPath $UpdateFile -Encoding UTF8
+}
+
+# ---------------------------------------------------------------------------
+# Move clips from the camera layout into date folders (-Reorganize)
+# ---------------------------------------------------------------------------
+
+function Invoke-Reorganize {
+    $moved = 0; $skipped = 0
+    $touched = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $exts = $AllowedDownload
+    $files = @(Get-ChildItem -LiteralPath $DestDir -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $exts -contains $_.Extension.ToUpperInvariant() -and $_.Name -match $ClipNamePattern -and
+                       -not ($IncidentFull -and $_.FullName.StartsWith($IncidentFull, [StringComparison]::OrdinalIgnoreCase)) })
+    foreach ($f in $files) {
+        $rel = $f.FullName.Substring($DestDir.Length).TrimStart('\', '/')
+        $segments = @($rel -split '[\\/]')
+        # Already in date layout (first folder is a date or Undated): leave it.
+        if ($segments.Count -gt 1 -and ($segments[0] -match '^\d{4}-\d{2}-\d{2}$' -or $segments[0] -ieq 'Undated')) { continue }
+        $group = Get-ClipGroup $segments[0..([Math]::Max(0, $segments.Count - 2))] $f.Name
+        $target = Get-DateTarget $f.Name $group $f.LastWriteTime
+        if (-not (Test-SafePath $target)) { $skipped++; continue }
+        if (Test-Path -LiteralPath $target) {
+            Write-SyncLog "Reorganize: $($f.Name) already exists in $(Split-Path -Parent $target) - left where it is"
+            $skipped++
+            continue
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+        Move-Item -LiteralPath $f.FullName -Destination $target
+        [void]$touched.Add($f.DirectoryName)
+        $moved++
+    }
+    Remove-EmptiedFolders $touched
+    Write-SyncLog ("Reorganize: moved {0} file(s) into date folders, left {1} where they were" -f $moved, $skipped)
+    return [pscustomobject]@{ Moved = $moved; Skipped = $skipped }
+}
+
+if ($Reorganize) {
+    try {
+        if ($FolderLayout -ne 'ByDate') {
+            [pscustomobject]@{ Error = "FolderLayout is '$FolderLayout'. Set it to 'ByDate' first." } | ConvertTo-Json
+            exit 1
+        }
+        Invoke-Reorganize | ConvertTo-Json
+        exit 0
+    } finally {
+        $mutex.ReleaseMutex()
+        $mutex.Dispose()
+    }
+}
+
 try {
     Set-SyncProgress @{ Phase = 'checking' }
     if (-not (Test-Path -LiteralPath $DestRoot)) {
@@ -951,6 +1225,7 @@ try {
         Set-SyncProgress @{ Phase = 'offline' }
         Invoke-DailyAgePrune
         Invoke-StaleCheck
+        Invoke-UpdateCheck
         exit 0
     }
     Set-SyncProgress @{ Phase = 'listing' }
@@ -958,7 +1233,7 @@ try {
     Write-SyncLog "Camera detected at $CamIP - starting sync (viofo-sync v$ViofoSyncVersion)"
 
     # Clean up partial downloads left by an interrupted run.
-    Get-ChildItem -LiteralPath $DestDir -Recurse -File -Filter '*.partial' -ErrorAction SilentlyContinue |
+    Get-ChildItem -LiteralPath $DestDir -Recurse -File -Filter '*.partial*' -ErrorAction SilentlyContinue |
         Remove-Item -Force -ErrorAction SilentlyContinue
 
     # Make room first so a full disk doesn't fail the downloads.
@@ -982,7 +1257,12 @@ try {
     foreach ($f in $queue) {
         if (-not (Test-RoomToDownload)) { break }
         $index++
-        Set-SyncProgress @{ Index = $index; CurrentFile = $f.Name; Partial = "$($f.Local).partial"; Downloaded = $script:Downloaded; DownloadedLocked = $downloadedLocked; CopiedBytes = $script:CopiedBytes }
+        # The clip's size (from the camera) lets the window show "X of Y MB" and time left.
+        $currentSize = Get-RemoteLength $f.Url
+        $sizeApprox = $false
+        if ($null -eq $currentSize -and $f.ListedBytes) { $currentSize = $f.ListedBytes; $sizeApprox = $true }
+        Set-SyncProgress @{ Index = $index; CurrentFile = $f.Name; Partial = "$($f.Local).partial"; CurrentSize = $currentSize; SizeApprox = $sizeApprox
+                            Downloaded = $script:Downloaded; DownloadedLocked = $downloadedLocked; CopiedBytes = $script:CopiedBytes }
         if ($f.Refetch) { Write-SyncLog "Clip changed on camera since last copy, fetching again: $($f.Name)" }
         $result = Save-CamFile $f.Url $f.Local $f.Name $f.Key
         if ($result -eq 'ok') {

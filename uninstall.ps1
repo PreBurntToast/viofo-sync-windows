@@ -26,6 +26,11 @@ if (Test-Path -LiteralPath $MenuDir) {
     Remove-Item -LiteralPath $MenuDir -Recurse -Force
     Write-Host "Removed the Start menu shortcuts."
 }
+foreach ($ext in '.mp4', '.ts', '.jpg') {
+    $key = "HKCU:\Software\Classes\SystemFileAssociations\$ext\shell\VIOFOSyncIncident"
+    if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
+}
+Write-Host "Removed 'Save as dashcam incident' from the right-click menu."
 if (Test-Path -LiteralPath $Desktop) {
     Remove-Item -LiteralPath $Desktop -Force
     Write-Host "Removed the desktop shortcut."
@@ -41,7 +46,7 @@ if ($answer -match '^[Yy]') {
 }
 
 Write-Host ""
-Write-Host "VIOFO Sync has been removed. Your footage folder was left as it is." -ForegroundColor Green
+Write-Host "VIOFO Sync has been removed. Your footage and saved incidents were left as they are." -ForegroundColor Green
 Read-Host "Press Enter to close" | Out-Null
 
 # This script runs from $InstallDir, so remove that folder after it exits.

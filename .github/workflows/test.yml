@@ -8,8 +8,8 @@ jobs:
   windows-powershell-5:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.x"
       - name: Parse all scripts
@@ -22,12 +22,19 @@ jobs:
             if ($errors) { $errors; $bad++ }
           }
           if ($bad) { exit 1 }
-      - name: Status and Test camera windows (Windows PowerShell 5.1)
+      - name: Windows self-test - status, Check setup, Settings and incident windows (Windows PowerShell 5.1)
         shell: powershell
         run: |
-          $out = powershell -NoProfile -ExecutionPolicy Bypass -STA -File ./viofo-sync-ui.ps1 -Action SelfTest
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -STA -File ./viofo-sync-ui.ps1 -Action SelfTest -ScreenshotDir "$env:RUNNER_TEMP\window-pictures"
           $out
           if ($LASTEXITCODE -ne 0 -or ($out -notcontains 'SELFTEST OK')) { exit 1 }
+      - name: Save pictures of the windows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-pictures
+          path: ${{ runner.temp }}/window-pictures
+          if-no-files-found: warn
       - name: End-to-end tests (Windows PowerShell 5.1)
         shell: powershell
         run: ./tests/Test-ViofoSync.ps1

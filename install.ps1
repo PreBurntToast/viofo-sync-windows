@@ -12,7 +12,8 @@
       you choose to replace it.
     - Offers to stop the PC sleeping while plugged in.
     - Creates the "VIOFO Sync" scheduled task (checks every minute while you
-      are signed in) and Start menu shortcuts.
+      are signed in), Start menu shortcuts, and a "Save as dashcam incident"
+      entry in File Explorer's right-click menu for video and photo files.
     - Checks the setup and explains anything that needs attention.
 #>
 [CmdletBinding()]
@@ -21,7 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version    = '1.3.2'
+$Version    = '1.4.0'
 $TaskName   = 'VIOFO Sync'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\viofo-sync'
 $ConfigDir  = Join-Path $env:APPDATA 'viofo-sync'
@@ -101,7 +102,7 @@ Write-Host "Copies new dashcam footage to this PC automatically when the car is 
 Write-Host "Press Enter to accept the suggestion in [brackets]."
 
 # 1. Copy files -------------------------------------------------------------
-Write-Step "Step 1 of 6: Installing the program"
+Write-Step "Step 1 of 7: Installing the program"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 foreach ($f in 'viofo-sync.ps1', 'viofo-sync-ui.ps1', 'run-hidden.vbs', 'uninstall.ps1', 'Uninstall.cmd',
                'config.example.psd1', 'LICENSE', 'README.md', 'CHANGELOG.md', 'assets\logo.ico') {
@@ -115,18 +116,36 @@ Get-ChildItem -LiteralPath $InstallDir -File | Unblock-File
 Write-Host "Installed to $InstallDir"
 
 # 2. Settings ---------------------------------------------------------------
-Write-Step "Step 2 of 6: Settings"
+Write-Step "Step 2 of 7: Settings"
 $writeConfig = $true
 if (Test-Path -LiteralPath $ConfigFile) {
-    if (Ask-YesNo "You already have settings. Keep them?" $true) { $writeConfig = $false; Write-Host "Keeping your settings." }
+    if (Ask-YesNo "You already have settings. Keep them?" $true) {
+        $writeConfig = $false
+        Write-Host "Keeping your settings. New options (date folders, incidents folder, update check) are in Start > VIOFO Sync > Settings."
+    }
 }
 
 if ($writeConfig) {
     Write-Host ""
     Write-Host "Camera address: with the camera's Wi-Fi Station Mode on, look the camera up in your"
     Write-Host "router's list of connected devices. Reserve that address in the router so it never changes."
+    $suggestIP = '192.168.1.50'
+    Write-Host ""
+    if (Ask-YesNo "Search this PC's network for the camera now? (The camera needs power - engine running - and Station Mode on.)" $true) {
+        Write-Host "Searching (about 10 seconds)..."
+        $findOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InstallDir 'viofo-sync.ps1') -FindCamera 2>$null | Out-String
+        $found = @()
+        try { $found = @(($findOut.Substring($findOut.IndexOf('{')) | ConvertFrom-Json).Found) } catch { }
+        if ($found.Count -gt 0) {
+            $suggestIP = $found[0].IP
+            Write-Host ("Found a VIOFO camera at {0}." -f (($found | ForEach-Object { $_.IP }) -join ', ')) -ForegroundColor Green
+        } else {
+            Write-Host "No camera found on this PC's network. That's expected if the camera is on a separate network" -ForegroundColor Yellow
+            Write-Host "(such as an IoT network) - type its address from your router's list of devices." -ForegroundColor Yellow
+        }
+    }
     do {
-        $camIP = Ask 'Camera address (IP)' '192.168.1.50'
+        $camIP = Ask 'Camera address (IP)' $suggestIP
         if ($camIP -notmatch '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$') { Write-Host "  That doesn't look like an address. It should be four numbers, like 192.168.1.50." -ForegroundColor Yellow }
     } until ($camIP -match '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$')
 
@@ -173,6 +192,17 @@ if ($writeConfig) {
     $targetFree = [int]$minFree + [Math]::Max(5, [int]([int]$minFree * 0.2))
     if ([int]$minFree -eq 0) { $targetFree = 0 }
 
+    Write-Host ""
+    Write-Host "Clips are filed by date: <footage folder>\2026-12-28\Driving, Parking, Locked, Photos."
+    $incidentDir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Dashcam incidents'
+    Write-Host "Incidents you save from File Explorer's right-click menu go to: $incidentDir"
+    Write-Host "(You can change both in Start > VIOFO Sync > Settings.)"
+
+    Write-Host ""
+    Write-Host "VIOFO Sync can check this project's GitHub page once a week and tell you when a new"
+    Write-Host "version is out. It never downloads or installs anything itself."
+    $updates = Ask-YesNo "Check for new versions once a week?" $false
+
     New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
     $content = @"
 # viofo-sync settings. See config.example.psd1 in
@@ -180,6 +210,9 @@ if ($writeConfig) {
 @{
     CamIP              = '$camIP'
     DestDir            = '$($dest -replace "'", "''")'
+    FolderLayout       = 'ByDate'
+    IncidentDir        = '$($incidentDir -replace "'", "''")'
+    CheckForUpdates    = `$$updates
     MaxFolderGB        = $maxGB
     MaxAgeDays         = $maxAge
     MinFreeGB          = $minFree
@@ -200,7 +233,7 @@ if ($writeConfig) {
 }
 
 # 3. Sleep ------------------------------------------------------------------
-Write-Step "Step 3 of 6: Keeping the PC awake"
+Write-Step "Step 3 of 7: Keeping the PC awake"
 $sleepSecs = Get-AcPowerTimeout 'STANDBYIDLE'
 $hibSecs = Get-AcPowerTimeout 'HIBERNATEIDLE'
 $first = @($sleepSecs, $hibSecs) | Where-Object { $_ -gt 0 } | Sort-Object | Select-Object -First 1
@@ -226,7 +259,7 @@ if ($null -eq $sleepSecs) {
 }
 
 # 4. Scheduled task ---------------------------------------------------------
-Write-Step "Step 4 of 6: Automatic sync"
+Write-Step "Step 4 of 7: Automatic sync"
 $syncScript = Join-Path $InstallDir 'viofo-sync.ps1'
 $uiScript   = Join-Path $InstallDir 'viofo-sync-ui.ps1'
 $vbs        = Join-Path $InstallDir 'run-hidden.vbs'
@@ -263,7 +296,7 @@ if ($IntervalMinutes -eq 1) { $every = 'every minute' } else { $every = "every $
 Write-Host "Automatic sync is on: the PC looks for the camera $every while you're signed in (also when locked)."
 
 # 5. Shortcuts ----------------------------------------------------------------
-Write-Step "Step 5 of 6: Start menu shortcuts"
+Write-Step "Step 5 of 7: Start menu shortcuts"
 if (Test-Path -LiteralPath $MenuDir) { Get-ChildItem -LiteralPath $MenuDir -Filter '*.lnk' | Remove-Item -Force }
 New-Item -ItemType Directory -Force -Path $MenuDir | Out-Null
 
@@ -296,8 +329,25 @@ if (Ask-YesNo "Also put a VIOFO Sync shortcut on the desktop?" $true) {
     Remove-Item -LiteralPath $desktopLink -Force
 }
 
-# 6. Check --------------------------------------------------------------------
-Write-Step "Step 6 of 6: Checking everything"
+# 6. Right-click "Save as dashcam incident" -------------------------------------
+Write-Step "Step 6 of 7: File Explorer right-click menu"
+if ($useVbs) { $incidentCmd = "`"$wscript`" `"$vbs`" -Action Incident -File `"%1`"" }
+else { $incidentCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$uiScript`" -Action Incident -File `"%1`"" }
+foreach ($ext in '.mp4', '.ts', '.jpg') {
+    # Per-user registry entries (no admin needed); Uninstall removes them.
+    $key = "HKCU:\Software\Classes\SystemFileAssociations\$ext\shell\VIOFOSyncIncident"
+    New-Item -Path $key -Force | Out-Null
+    Set-Item -LiteralPath $key -Value 'Save as dashcam incident'
+    Set-ItemProperty -LiteralPath $key -Name 'Icon' -Value $icon
+    Set-ItemProperty -LiteralPath $key -Name 'MultiSelectModel' -Value 'Player'
+    New-Item -Path "$key\command" -Force | Out-Null
+    Set-Item -LiteralPath "$key\command" -Value $incidentCmd
+}
+Write-Host "Added 'Save as dashcam incident' when you right-click a video or photo."
+Write-Host "(On Windows 11 it's under 'Show more options'.)"
+
+# 7. Check --------------------------------------------------------------------
+Write-Step "Step 7 of 7: Checking everything"
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $syncScript -Check
 $checkCode = $LASTEXITCODE
 

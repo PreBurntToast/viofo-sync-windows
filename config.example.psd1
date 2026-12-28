@@ -16,6 +16,20 @@
     # clips deleted here would also be deleted from the cloud.
     DestDir = 'D:\Dashcam'
 
+    # How clips are filed in the footage folder:
+    #   'ByDate' - 2026-12-28\Driving, \Parking, \Locked, \Photos (new installs)
+    #   'Camera' - the camera's own layout: Movie, Movie\RO, Movie\Parking, Photo
+    # Settings > "By date" can move existing footage into date folders.
+    FolderLayout = 'ByDate'
+
+    # Where "Save as dashcam incident" (File Explorer right-click) puts copies.
+    # Incidents are never counted toward the limits or deleted.
+    IncidentDir = 'C:\Users\you\Documents\Dashcam incidents'
+
+    # Check this project's GitHub releases once a week and say when a new
+    # version is out. Never downloads or installs anything. Off unless you turn it on.
+    CheckForUpdates = $false
+
     # Keep the footage folder at or under this size, deleting the oldest
     # unlocked clips first (like the camera's own loop recording). 0 = no limit.
     MaxFolderGB = 500
