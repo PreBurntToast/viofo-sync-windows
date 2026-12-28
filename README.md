@@ -25,6 +25,8 @@ A229 Plus. It should also work with other VIOFO cameras that support Wi-Fi
 Station Mode (A229 Pro/Ultra, A329, A139, A119 Mini 2). Reports for other
 models are welcome.
 
+This project is heavily curated and created with AI tools.
+
 This project isn't affiliated with or endorsed by VIOFO.
 
 ## Prerequisites
