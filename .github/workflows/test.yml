@@ -1,0 +1,36 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows-powershell-5:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Parse all scripts
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors)
+            if ($errors) { $errors; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - name: Status and Test camera windows (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -STA -File ./viofo-sync-ui.ps1 -Action SelfTest
+          $out
+          if ($LASTEXITCODE -ne 0 -or ($out -notcontains 'SELFTEST OK')) { exit 1 }
+      - name: End-to-end tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./tests/Test-ViofoSync.ps1
+      - name: End-to-end tests (PowerShell 7)
+        shell: pwsh
+        run: ./tests/Test-ViofoSync.ps1

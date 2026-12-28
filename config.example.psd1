@@ -1,0 +1,60 @@
+﻿# viofo-sync configuration (Windows)
+# install.ps1 creates this for you at %APPDATA%\viofo-sync\config.psd1.
+# To edit by hand: notepad "$env:APPDATA\viofo-sync\config.psd1"
+@{
+    # The camera's address on your HOME network (Wi-Fi Station Mode).
+    # Find it in your router's list of connected devices, and set a DHCP
+    # reservation there so it never changes. (192.168.1.254 is only the
+    # address when your phone is connected to the camera's own hotspot.)
+    CamIP = '192.168.1.50'
+
+    # Camera web server port. VIOFO cameras use 80.
+    CamPort = 80
+
+    # Where footage is stored. A dedicated folder; an external drive or a
+    # \\server\share path works too. Don't use a OneDrive/Dropbox folder:
+    # clips deleted here would also be deleted from the cloud.
+    DestDir = 'D:\Dashcam'
+
+    # Keep the footage folder at or under this size, deleting the oldest
+    # unlocked clips first (like the camera's own loop recording). 0 = no limit.
+    MaxFolderGB = 500
+
+    # Delete unlocked clips once they are this many days old (by recording
+    # time). Works together with MaxFolderGB: whichever limit is reached first
+    # deletes clips. Clips older than this are not downloaded at all.
+    # 0 = no age limit.
+    MaxAgeDays = 0
+
+    # Also delete oldest clips if the drive's free space drops below MinFreeGB,
+    # until it is back up to TargetFreeGB. Set MinFreeGB = 0 to turn this off.
+    MinFreeGB    = 20
+    TargetFreeGB = 30
+
+    # Show a Windows notification if no new footage arrives for this many days.
+    StaleDays = 5
+
+    # Windows notifications ($true = on, $false = off):
+    NotifyCopied     = $true   # "Copied 6 new clips (1 locked)"
+    NotifyIncomplete = $true   # camera went offline / drive full with clips still waiting
+    NotifyStale      = $true   # no new footage for StaleDays days
+
+    # File types that count as clips (for the size limit and deleting).
+    PruneExtensions = @('.MP4', '.TS')
+
+    # File types to download. Shortcuts, desktop.ini, scripts and programs are
+    # always refused, even if listed here.
+    DownloadExtensions = @('.MP4', '.TS', '.JPG')
+
+    # Skip any single file larger than this (protects the drive from a
+    # misbehaving or fake camera). VIOFO clips are well under 4 GB.
+    MaxFileGB = 4
+
+    # Always leave at least this much free space on the drive. Downloads stop
+    # for the run below max(MinFreeGB, ReserveGB).
+    ReserveGB = 5
+
+    # Re-check the size of the newest N clips per folder on each run, in case
+    # one was copied while the camera was still recording it.
+    VerifyNewest = 3
+}

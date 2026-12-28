@@ -1,0 +1,325 @@
+<#
+.SYNOPSIS
+    End-to-end tests for viofo-sync.ps1 against a simulated camera.
+
+.DESCRIPTION
+    Needs Python 3 (for tests/mock-camera.py). Runs in Windows PowerShell 5.1
+    or PowerShell 7 on Windows, macOS or Linux. Nothing outside a temporary
+    folder is touched.
+
+    powershell -ExecutionPolicy Bypass -File .\tests\Test-ViofoSync.ps1
+#>
+$ErrorActionPreference = 'Stop'
+
+$repo   = Split-Path -Parent $PSScriptRoot
+$script = Join-Path $repo 'viofo-sync.ps1'
+$mock   = Join-Path $PSScriptRoot 'mock-camera.py'
+$port   = 8099
+$shell  = (Get-Process -Id $PID).Path
+
+$python = $null
+foreach ($p in 'python3', 'python', 'py') {
+    $cmd = Get-Command $p -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { $python = $cmd.Source; break }
+}
+if (-not $python) { throw 'Python 3 is needed to run the mock camera.' }
+
+$work = Join-Path ([IO.Path]::GetTempPath()) ("viofo-sync-test-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$cam  = Join-Path $work 'camera'
+$dest = Join-Path $work 'footage'
+$reqLog = Join-Path $work 'requests.log'
+New-Item -ItemType Directory -Force -Path $work, $dest | Out-Null
+New-Item -ItemType File -Force -Path $reqLog | Out-Null
+
+$script:passed = 0
+$script:failed = 0
+function Assert([bool]$Condition, [string]$Name) {
+    if ($Condition) { Write-Host "  PASS  $Name" -ForegroundColor Green; $script:passed++ }
+    else            { Write-Host "  FAIL  $Name" -ForegroundColor Red;   $script:failed++ }
+}
+
+function New-CamFile([string]$RelPath, [int]$Bytes) {
+    $full = Join-Path $cam $RelPath
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+    $data = New-Object byte[] $Bytes
+    (New-Object Random).NextBytes($data)
+    [IO.File]::WriteAllBytes($full, $data)
+}
+
+function Write-Config([double]$MaxFolderGB, [string]$Extra = '', [string]$Dest = $dest, [int]$Port = $port) {
+    $cfg = Join-Path $work 'config.psd1'
+    @"
+@{
+    CamIP        = '127.0.0.1'
+    CamPort      = $Port
+    DestDir      = '$($Dest -replace "'", "''")'
+    MaxFolderGB  = $MaxFolderGB
+    MinFreeGB    = 0
+    TargetFreeGB = 0
+    StaleDays    = 5
+$Extra
+}
+"@ | Set-Content -LiteralPath $cfg -Encoding UTF8
+    return $cfg
+}
+
+function Invoke-Sync([string]$Config, [switch]$Status, [string[]]$Extra = @()) {
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-ConfigPath', $Config)
+    if ($Status) { $argList += '-Status' }
+    $argList += $Extra
+    $out = & $shell @argList 2>&1 | Out-String
+    return [pscustomobject]@{ Output = $out; ExitCode = $LASTEXITCODE }
+}
+
+function Get-ClipName([int]$DaysAgo, [string]$Suffix = '0001F') {
+    return (Get-Date).AddDays(-$DaysAgo).ToString('yyyy_MMdd_HHmmss') + "_$Suffix.MP4"
+}
+
+function Start-MockCamera([string]$Root, [int]$Port, [int]$DropAfter = 0) {
+    $a = @("`"$mock`"", "`"$Root`"", $Port, "`"$reqLog`"")
+    if ($DropAfter -gt 0) { $a += $DropAfter }
+    $spArgs = @{ FilePath = $python; ArgumentList = $a; PassThru = $true }
+    if ([Environment]::OSVersion.Platform -eq 'Win32NT') { $spArgs.WindowStyle = 'Hidden' }
+    $p = Start-Process @spArgs
+    Start-Sleep -Seconds 2
+    return $p
+}
+
+function Get-Progress {
+    $f = Join-Path $env:LOCALAPPDATA 'viofo-sync/progress.json'
+    if (Test-Path $f) { return (Get-Content $f -Raw | ConvertFrom-Json) }
+    return $null
+}
+
+function Get-LastRun {
+    $f = Join-Path $env:LOCALAPPDATA 'viofo-sync/last-run.json'
+    if (Test-Path $f) { return (Get-Content $f -Raw | ConvertFrom-Json) }
+    return $null
+}
+
+function Get-Footage([string]$Filter = '*') {
+    return @(Get-ChildItem -LiteralPath $dest -Recurse -File -Filter $Filter | ForEach-Object { $_.Name })
+}
+
+# Keep state (log, downloaded list) inside the temp folder.
+$savedEnv = @{ LOCALAPPDATA = $env:LOCALAPPDATA; APPDATA = $env:APPDATA }
+$env:LOCALAPPDATA = Join-Path $work 'state'
+$env:APPDATA      = Join-Path $work 'appdata'
+
+$server = $null
+try {
+    # Camera contents: 3 MB clips, both VIOFO name styles, a locked clip,
+    # a parking clip and a photo.
+    foreach ($t in '080000', '081000', '082000', '083000', '084000') { New-CamFile "DCIM/Movie/2026_1220_${t}_0001F.MP4" 3000000 }
+    New-CamFile 'DCIM/Movie/20261228090000_000002F.MP4' 3000000
+    New-CamFile 'DCIM/Movie/20261228091000_000003F.MP4' 3000000
+    New-CamFile 'DCIM/Movie/RO/2026_1201_120000_0003F.MP4' 3000000
+    New-CamFile 'DCIM/Movie/Parking/2026_1215_220000_0004P.MP4' 3000000
+    New-CamFile 'DCIM/Photo/2026_1228_090500_0001F.JPG' 50000
+
+    # Hostile entries a fake camera could list. Never written to disk here.
+    @('desktop.ini|200', 'invoice.lnk|300', 'update.exe|5000', 'photo.url|100', 'NUL.MP4|1000',
+      'COM1.JPG|1000', '.hidden.MP4|1000') |
+        Set-Content -LiteralPath (Join-Path $cam 'DCIM/Movie/_virtual.txt')
+
+    # Things already in the footage folder that must never be touched.
+    New-Item -ItemType Directory -Force -Path (Join-Path $dest 'My empty folder') | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $dest 'holiday.MP4'), (New-Object byte[] 4000000))
+
+    $spArgs = @{ FilePath = $python; ArgumentList = @("`"$mock`"", "`"$cam`"", $port, "`"$reqLog`""); PassThru = $true }
+    if ([Environment]::OSVersion.Platform -eq 'Win32NT') { $spArgs.WindowStyle = 'Hidden' }
+    $server = Start-Process @spArgs
+    Start-Sleep -Seconds 2
+
+    Write-Host "`nStatus on an empty footage folder"
+    $cfg = Write-Config 0
+    $r = Invoke-Sync $cfg -Status
+    Assert ($r.ExitCode -eq 0 -and $r.Output -match 'No clips yet') 'status works with no clips'
+    Assert ($r.Output -match '1 video file\(s\) without a VIOFO-style name') 'status reports ignored non-VIOFO videos'
+
+    Write-Host "`nFirst sync (no size limit)"
+    $r = Invoke-Sync $cfg
+    Assert ($r.ExitCode -eq 0) 'exit code 0'
+    Assert ((Get-Footage '*.MP4').Count -eq 10) 'all 9 clips downloaded (plus holiday.MP4)'
+    Assert ((Get-Footage '*.JPG').Count -eq 1) 'photo downloaded'
+    Assert (Test-Path (Join-Path $dest 'Movie/RO/2026_1201_120000_0003F.MP4')) 'camera folder layout kept'
+    Assert (@(Get-ChildItem $dest -Recurse -Filter '*.partial').Count -eq 0) 'no .partial files left'
+    $camBytes = [IO.File]::ReadAllBytes((Join-Path $cam 'DCIM/Movie/20261228091000_000003F.MP4'))
+    $pcBytes  = [IO.File]::ReadAllBytes((Join-Path $dest 'Movie/20261228091000_000003F.MP4'))
+    Assert ([Convert]::ToBase64String($camBytes) -eq [Convert]::ToBase64String($pcBytes)) 'downloaded clip matches camera byte for byte'
+
+    Write-Host "`nFile-type allowlist"
+    $all = Get-Footage
+    foreach ($bad in 'desktop.ini', 'invoice.lnk', 'update.exe', 'photo.url', 'NUL.MP4', 'COM1.JPG', '.hidden.MP4') {
+        Assert ($all -notcontains $bad) "refused $bad"
+    }
+    Assert ($r.Output -match 'Ignored 4 file\(s\)') 'logged the ignored file types'
+    $cfgBad = Write-Config 0 "    DownloadExtensions = @('.MP4', '.LNK')"
+    $r = Invoke-Sync $cfgBad
+    Assert ($r.ExitCode -eq 1 -and $r.Output -match "'.LNK' is not allowed") 'dangerous type in config is rejected'
+    $cfg = Write-Config 0
+
+    Write-Host "`nSize limit (about 21 MB, 27 MB of clips)"
+    $cfg = Write-Config 0.02
+    $r = Invoke-Sync $cfg
+    $left = Get-Footage '*.MP4'
+    Assert ($left -contains '2026_1201_120000_0003F.MP4') 'locked RO clip kept'
+    Assert ($left -contains 'holiday.MP4') 'non-VIOFO video never deleted'
+    Assert ($left -notcontains '2026_1215_220000_0004P.MP4') 'oldest unlocked clip (parking) deleted first'
+    Assert ($left -notcontains '2026_1220_080000_0001F.MP4') 'next oldest clip deleted'
+    Assert ($left -contains '20261228091000_000003F.MP4') 'newest clip kept'
+    Assert (Test-Path (Join-Path $dest 'My empty folder')) 'unrelated empty folder kept'
+
+    Write-Host "`nSecond sync"
+    $r = Invoke-Sync $cfg
+    Assert ($r.Output -match '\(0 downloaded, 0 failed') 'deleted clips are not downloaded again'
+
+    Write-Host "`nCamera records a new clip; an old one loops off the card"
+    New-CamFile 'DCIM/Movie/20261228092000_000004F.MP4' 3000000
+    Remove-Item -LiteralPath (Join-Path $cam 'DCIM/Movie/2026_1220_080000_0001F.MP4')
+    $r = Invoke-Sync $cfg
+    Assert ($r.Output -match 'Downloading: 20261228092000_000004F.MP4') 'new clip downloaded'
+
+    Write-Host "`nClip was copied while still recording"
+    $grow = Join-Path $cam 'DCIM/Movie/20261228092000_000004F.MP4'
+    $fs = [IO.File]::Open($grow, 'Append'); $fs.Write((New-Object byte[] 500000), 0, 500000); $fs.Close()
+    $r = Invoke-Sync $cfg
+    Assert ($r.Output -match 'fetching again: 20261228092000_000004F.MP4') 'grown clip fetched again'
+    Assert ((Get-Item (Join-Path $dest 'Movie/20261228092000_000004F.MP4')).Length -eq (Get-Item $grow).Length) 'local copy is now complete'
+
+    Write-Host "`nFile size cap"
+    $cfg = Write-Config 0.02 "    MaxFileGB = 0.004"
+    New-CamFile 'DCIM/Movie/20261228093000_000005F.MP4' 6000000
+    Add-Content -LiteralPath (Join-Path $cam 'DCIM/Movie/_virtual.txt') -Value '20261228094000_000006F.MP4|9000000|nolen'
+    $r = Invoke-Sync $cfg
+    Assert ((Get-Footage) -notcontains '20261228093000_000005F.MP4') 'oversized clip (size reported) skipped'
+    Assert ((Get-Footage) -notcontains '20261228094000_000006F.MP4') 'oversized clip (no size reported) skipped'
+    Assert (@(Get-ChildItem $dest -Recurse -Filter '*.partial').Count -eq 0) 'no partial left behind'
+    Assert ($r.Output -match 'SKIPPED: larger than MaxFileGB') 'size skip logged'
+
+    Write-Host "`nOlder curl mode (checks the size before downloading)"
+    New-CamFile 'DCIM/Movie/20261228095000_000007F.MP4' 1000000
+    $env:VIOFO_SYNC_TEST_OLD_CURL = '1'
+    try { $r = Invoke-Sync $cfg } finally { Remove-Item Env:VIOFO_SYNC_TEST_OLD_CURL }
+    Assert ((Get-Footage) -contains '20261228095000_000007F.MP4') 'normal clip still downloads'
+    Assert ($r.Output -match 'did not report the file size') 'clip without a reported size skipped'
+
+    Write-Host "`nLow disk space"
+    $cfg = Write-Config 0.02 "    ReserveGB = 1000000"
+    New-CamFile 'DCIM/Movie/20261228096000_000008F.MP4' 1000000
+    $before = @(Get-Footage).Count
+    $r = Invoke-Sync $cfg
+    Assert ($r.Output -match 'Stopping downloads for this run') 'downloads stop below the reserve'
+    Assert ((Get-Footage) -notcontains '20261228096000_000008F.MP4') 'nothing downloaded while low on space'
+    Assert (@(Get-Footage).Count -eq $before) 'no clips deleted because of the reserve alone'
+    $cfg = Write-Config 0.02
+
+    Write-Host "`nAge limit (MaxAgeDays = 30)"
+    $cfg = Write-Config 0 "    MaxAgeDays = 30"
+    $oldLocal  = Get-ClipName 45 'A001F'
+    $oldLocked = Get-ClipName 60 'A002F'
+    [IO.File]::WriteAllBytes((Join-Path $dest "Movie/$oldLocal"), (New-Object byte[] 1000))
+    [IO.File]::WriteAllBytes((Join-Path $dest "Movie/RO/$oldLocked"), (New-Object byte[] 1000))
+    $oldOnCam = Get-ClipName 40 'A003F'
+    $newOnCam = Get-ClipName 2 'A004F'
+    New-CamFile "DCIM/Movie/$oldOnCam" 1000000
+    New-CamFile "DCIM/Movie/$newOnCam" 1000000
+    $r = Invoke-Sync $cfg
+    $now = Get-Footage
+    Assert ($now -notcontains $oldLocal) 'clip older than 30 days deleted'
+    Assert ($now -contains $oldLocked) 'old locked (RO) clip kept'
+    Assert ($now -contains 'holiday.MP4') 'non-VIOFO video kept'
+    Assert ($now -notcontains $oldOnCam) 'old clip on the camera not downloaded'
+    Assert ($now -contains $newOnCam) 'recent clip downloaded'
+    Assert ($r.Output -match 'Skipped 1 clip\(s\) on the camera older than MaxAgeDays') 'skipped old clip logged'
+    $st = Invoke-Sync $cfg -Status
+    Assert ($st.Output -match 'Max age:\s+30 days') 'status shows the age limit'
+
+    Write-Host "`nStatus and check output"
+    $r = Invoke-Sync $cfg -Extra @('-StatusJson', '-SkipCamera')
+    $st = $r.Output | ConvertFrom-Json
+    Assert ($st.ClipCount -gt 0 -and $st.DestDir -and $st.Version) 'status JSON has clip count, folder and version'
+    Assert ($null -ne $st.LastRun -and $null -ne $st.LastRun.Backlog) 'status JSON includes the last run and backlog'
+    $r = Invoke-Sync $cfg -Extra @('-CheckJson')
+    $ck = $r.Output | ConvertFrom-Json
+    Assert ($r.ExitCode -eq 0 -and @($ck | Where-Object { $_.Name -eq 'Camera' -and $_.Result -eq 'OK' }).Count -eq 1) 'check finds the camera'
+    Assert (@($ck | Where-Object { $_.Name -eq 'Footage folder' -and $_.Result -eq 'OK' }).Count -eq 1) 'check confirms the footage folder'
+
+    Write-Host "`nSafety"
+    $requests = Get-Content -LiteralPath $reqLog
+    Assert (@($requests | Where-Object { $_ -match '\?' }).Count -eq 0) 'never requested a ?del= (delete) link'
+    Assert (@($requests | Where-Object { $_ -match '^(GET|HEAD) /(\s|$)' }).Count -eq 0) 'never followed the parent-folder link'
+
+    Write-Host "`nCamera offline"
+    Stop-Process -Id $server.Id -Force; $server = $null
+    Start-Sleep -Milliseconds 500
+    $old1 = Get-ClipName 50 'B001F'
+    [IO.File]::WriteAllBytes((Join-Path $dest "Movie/$old1"), (New-Object byte[] 1000))
+    $r = Invoke-Sync $cfg
+    Assert ($r.ExitCode -eq 0 -and $r.Output -notmatch 'starting sync') 'exits quietly when the camera is away'
+    Assert ((Get-Progress).Phase -eq 'offline') 'live progress says the camera was not found'
+
+    $r = Invoke-Sync $cfg -Extra @('-CheckJson')
+    $ck = $r.Output | ConvertFrom-Json
+    $camCheck = @($ck | Where-Object { $_.Name -eq 'Camera' })[0]
+    Assert ($r.ExitCode -eq 2 -and $camCheck.Result -eq 'Problem' -and @($camCheck.Hints).Count -ge 3) 'check explains an unreachable camera'
+    $r = Invoke-Sync $cfg -Extra @('-Check')
+    Assert ($r.Output -match '\[FAIL\] Camera' -and $r.Output -match 'engine running') 'plain-text check lists hints'
+
+    Write-Host "`nAge limit while the camera is away (once a day)"
+    Assert ((Get-Footage) -notcontains $old1) 'old clip deleted on an offline run'
+    $old2 = Get-ClipName 50 'B002F'
+    [IO.File]::WriteAllBytes((Join-Path $dest "Movie/$old2"), (New-Object byte[] 1000))
+    $r = Invoke-Sync $cfg
+    Assert ((Get-Footage) -contains $old2) 'no second scan within 24 hours'
+
+    Write-Host "`nDownload order and an interrupted sync"
+    $cam2 = Join-Path $work 'camera2'
+    $dest2 = Join-Path $work 'footage2'
+    New-Item -ItemType Directory -Force -Path $dest2 | Out-Null
+    $roOld    = Get-ClipName 6 'C001F'
+    $drive1   = Get-ClipName 3 'C002F'
+    $drive2   = Get-ClipName 2 'C003F'
+    $drive3   = Get-ClipName 1 'C004F'
+    $parkNew  = (Get-Date).AddHours(-1).ToString('yyyy_MMdd_HHmmss') + '_C005P.MP4'
+    foreach ($pair in @(@("Movie/RO/$roOld"), @("Movie/$drive1"), @("Movie/$drive2"), @("Movie/$drive3"), @("Movie/Parking/$parkNew"))) {
+        $full = Join-Path $cam2 "DCIM/$($pair[0])"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+        [IO.File]::WriteAllBytes($full, (New-Object byte[] 200000))
+    }
+    New-Item -ItemType Directory -Force -Path (Join-Path $cam2 'DCIM/Photo') | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $cam2 "DCIM/Photo/$((Get-ClipName 0 'C006F') -replace '\.MP4$', '.JPG')"), (New-Object byte[] 1000))
+    $port2 = $port + 1
+    $server = Start-MockCamera $cam2 $port2 3      # Wi-Fi "drops" after 3 files
+    $cfg2 = Write-Config 0 '' $dest2 $port2
+    $r = Invoke-Sync $cfg2
+    $got = @(Get-ChildItem -LiteralPath $dest2 -Recurse -File | ForEach-Object { $_.Name })
+    Assert ($got.Count -eq 3) 'copied 3 files before the camera went away'
+    Assert ($got -contains $roOld) 'locked clip copied first, even though it is oldest'
+    Assert ($got -contains $drive3 -and $got -contains $drive2) 'then the newest driving clips'
+    Assert ($got -notcontains $drive1 -and $got -notcontains $parkNew) 'older driving and parking clips left for next time'
+    $lr = Get-LastRun
+    Assert ($lr.CameraLost -eq $true -and $lr.Backlog -eq 3 -and $lr.Downloaded -eq 3 -and $lr.DownloadedLocked -eq 1) 'last run records camera lost, 3 waiting, 1 locked copied'
+    Assert ($r.Output -match 'Camera went offline - stopping') 'stops instead of retrying every file'
+    $pg = Get-Progress
+    Assert ($pg.CopiedBytes -eq 600000 -and $pg.AvgBytesPerSec -gt 0 -and $lr.AvgBytesPerSec -gt 0) 'progress and last run record bytes copied and average speed'
+    Assert ($pg.Phase -eq 'done' -and $pg.Downloaded -eq 3 -and $pg.Backlog -eq 3 -and $pg.CameraLost -eq $true -and $pg.Total -eq 6) 'live progress ends as done with copied, waiting and total'
+
+    Write-Host "`nNext trip finishes the backlog"
+    $server = Start-MockCamera $cam2 $port2
+    $r = Invoke-Sync $cfg2
+    $got = @(Get-ChildItem -LiteralPath $dest2 -Recurse -File | ForEach-Object { $_.Name })
+    Assert ($got.Count -eq 6) 'all 6 files present after the next trip'
+    Assert ($r.Output -match 'Saved to .+ \(\d+ MB at [\d.,]+ MB/s\)' -and $r.Output -match 'average [\d.,]+ MB/s') 'log shows each file speed and the average'
+    $lr = Get-LastRun
+    Assert ($lr.Backlog -eq 0 -and $lr.CameraLost -eq $false -and $lr.Downloaded -eq 3 -and $lr.TodayCopied -ge 6) 'backlog cleared, today count adds up'
+}
+finally {
+    if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+    $env:LOCALAPPDATA = $savedEnv.LOCALAPPDATA
+    $env:APPDATA      = $savedEnv.APPDATA
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host ("`n{0} passed, {1} failed" -f $script:passed, $script:failed)
+if ($script:failed -gt 0) { exit 1 }

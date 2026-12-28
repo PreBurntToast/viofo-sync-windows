@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="viofo-sync for Windows logo">
+  <title>viofo-sync for Windows</title>
+  <rect width="256" height="256" rx="56" fill="#0F2A3D"/>
+  <g fill="none" stroke="#F5A623" stroke-width="14" stroke-linecap="round">
+    <path d="M43.4 97.2 A90 90 0 0 1 198.9 72.6"/>
+    <path d="M212.6 158.8 A90 90 0 0 1 57.1 183.4"/>
+  </g>
+  <g fill="#F5A623">
+    <path d="M210.7 63.4 L206.7 84.4 L187.1 81.8 Z"/>
+    <path d="M45.3 192.6 L49.3 171.6 L68.9 174.2 Z"/>
+  </g>
+  <circle cx="128" cy="128" r="52" fill="#1B4A66" stroke="#E8F1F5" stroke-width="9"/>
+  <circle cx="128" cy="128" r="27" fill="#0B1C28"/>
+  <circle cx="117" cy="117" r="8" fill="#7FD1E8"/>
+</svg>

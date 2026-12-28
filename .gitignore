@@ -1,0 +1,5 @@
+# Personal settings (install.ps1 writes them to %APPDATA%, but just in case)
+config.psd1
+# Runtime files
+*.log
+*.partial
