@@ -242,7 +242,9 @@ try {
     Assert ($null -ne $st.LastRun -and $null -ne $st.LastRun.Backlog) 'status JSON includes the last run and backlog'
     $r = Invoke-Sync $cfg -Extra @('-CheckJson')
     $ck = $r.Output | ConvertFrom-Json
-    Assert ($r.ExitCode -eq 0 -and @($ck | Where-Object { $_.Name -eq 'Camera' -and $_.Result -eq 'OK' }).Count -eq 1) 'check finds the camera'
+    # Exit code isn't checked here: on a test machine without the scheduled
+    # task, Check setup rightly reports that as a problem.
+    Assert (@($ck | Where-Object { $_.Name -eq 'Camera' -and $_.Result -eq 'OK' }).Count -eq 1) 'check finds the camera'
     Assert (@($ck | Where-Object { $_.Name -eq 'Footage folder' -and $_.Result -eq 'OK' }).Count -eq 1) 'check confirms the footage folder'
 
     Write-Host "`nSafety"
