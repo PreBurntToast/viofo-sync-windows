@@ -20,7 +20,7 @@ Locked/emergency clips are never deleted.
 > that bash script in PowerShell for Windows and adds a few features. If you
 > use macOS or Linux, use the original.
 
-Current version: **1.5.0** ([changelog](CHANGELOG.md)). Tested with a VIOFO
+Current version: **1.6.0** ([changelog](CHANGELOG.md)). Tested with a VIOFO
 A229 Plus. It should also work with other VIOFO cameras that support Wi-Fi
 Station Mode (A229 Pro/Ultra, A329, A139, A119 Mini 2). Reports for other
 models are welcome.
@@ -109,6 +109,11 @@ then reliably reach your PC, and driving clips stay on the SD card until the
 camera records over them. The card holds roughly the last one to two weeks,
 so you can still pull a clip from it after the fact. A lower recording
 bitrate in the camera's settings also fits more into each window.
+
+To see what your own setup manages, use **Start → VIOFO Sync → Test copy
+speed** (also in Check setup) while the camera is on Wi-Fi. It measures one,
+two and three connections at once and whether the camera supports split
+downloads, without touching your footage.
 
 To copy everything, the camera has to stay reachable while it isn't
 recording at full rate:
@@ -323,6 +328,7 @@ own loop recording.
 | `CamPort` | `80` | Camera web server port |
 | `DestDir` | (required) | Footage folder: a local drive, an external drive or a `\\server\share` path |
 | `MaxFolderGB` | `0` (installer suggests 500) | Size limit for the footage folder. Oldest unlocked clips are deleted past it. `0` turns it off |
+| `WatchSeconds` | `50` | How long each automatic run keeps watching for the camera, so copying starts within seconds of it joining Wi-Fi. `0` checks once per run |
 | `SyncScope` | `'All'` | What to copy: `'All'` (everything, locked first, then newest) or `'Locked'` (only locked clips, including parking events, and photos) |
 | `FolderLayout` | `'ByDate'` (new installs) / `'Camera'` (older installs) | How clips are filed: by date, or in the camera's own layout |
 | `IncidentDir` | `Documents\Dashcam incidents` | Where saved incidents go. Never counted toward the limits or deleted |

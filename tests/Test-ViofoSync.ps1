@@ -57,6 +57,7 @@ function Write-Config([double]$MaxFolderGB, [string]$Extra = '', [string]$Dest =
     MinFreeGB    = 0
     TargetFreeGB = 0
     StaleDays    = 5
+    WatchSeconds = 0
 $Extra
 }
 "@ | Set-Content -LiteralPath $cfg -Encoding UTF8
@@ -460,6 +461,50 @@ try {
     $cfg7b = Write-Config 0 "    SyncScope = 'Everything'" $dest7 $port7
     $r = Invoke-Sync $cfg7b
     Assert (Test-Path (Join-Path $dest7 "Movie/$dr7")) 'an unknown value falls back to copying everything'
+    Write-Host "`nSpeed test"
+    $before = @(Get-ChildItem -LiteralPath $dest7 -Recurse -File | ForEach-Object { $_.FullName }) -join '|'
+    $tmpBefore = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'viofo-speedtest-*' -ErrorAction SilentlyContinue).Count
+    $r = Invoke-Sync $cfg7 -Extra @('-SpeedTest', '-SpeedTestSeconds', '5')
+    Assert ($r.ExitCode -eq 0) 'speed test runs'
+    Assert ($r.Output -match '1 connection\(s\): .* MB/s' -and $r.Output -match '2 connection\(s\):' -and $r.Output -match '3 connection\(s\):') 'speed test reports 1, 2 and 3 connections'
+    Assert ($r.Output -match 'Split \(range\) downloads: (supported|not supported)') 'speed test reports range support'
+    Assert ($r.Output -match '^Result:' -or $r.Output -match '(?m)^Result:') 'speed test gives a result line'
+    Assert (Test-Path (Join-Path $env:LOCALAPPDATA 'viofo-sync/speedtest.json')) 'speed test result saved'
+    $after = @(Get-ChildItem -LiteralPath $dest7 -Recurse -File | ForEach-Object { $_.FullName }) -join '|'
+    Assert ($before -eq $after) 'speed test leaves the footage folder alone'
+    Assert (@(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'viofo-speedtest-*' -ErrorAction SilentlyContinue).Count -eq $tmpBefore) 'speed test cleans up its temporary files'
+    Assert (-not (Test-Path (Join-Path $env:LOCALAPPDATA 'viofo-sync/speedtest-running'))) 'speed test clears its pause request'
+    Set-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'viofo-sync/speedtest-running') -Value 'x'
+    $r = Invoke-Sync $cfg7
+    Assert ($r.Output -match 'A speed test is running') 'a sync steps aside while a speed test runs'
+    Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'viofo-sync/speedtest-running') -Force
+
+    Write-Host "`nWatching for the camera between scheduled runs"
+    if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; $server = $null }
+    $dest8 = Join-Path $work 'footage8'
+    New-Item -ItemType Directory -Force -Path $dest8 | Out-Null
+    Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'viofo-sync/downloaded.txt') -Force -ErrorAction SilentlyContinue   # clips copied to footage7 earlier
+    $cfg8 = Write-Config 0 '' $dest8 $port7
+    (Get-Content -LiteralPath $cfg8) -replace 'WatchSeconds = 0', 'WatchSeconds = 25' | Set-Content -LiteralPath $cfg8
+    $job = Start-Job -ScriptBlock {
+        param($py, $mk, $root, $pt, $lg)
+        Start-Sleep -Seconds 6
+        $spArgs = @{ FilePath = $py; ArgumentList = @("`"$mk`"", "`"$root`"", $pt, "`"$lg`""); PassThru = $true }
+        if ([Environment]::OSVersion.Platform -eq 'Win32NT') { $spArgs.WindowStyle = 'Hidden' }
+        (Start-Process @spArgs).Id
+    } -ArgumentList $python, $mock, $cam7, $port7, $reqLog
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-Sync $cfg8
+    $took = $sw.Elapsed.TotalSeconds
+    Assert ((Test-Path (Join-Path $dest8 "Movie/$dr7")) -and $r.Output -match 'Camera detected') 'a camera that appears during the watch is synced right away'
+    Assert ($took -lt 22) "sync starts within seconds of the camera appearing ($([int]$took) s)"
+    $lateId = Receive-Job $job -Wait -AutoRemoveJob
+    if ($lateId) { Stop-Process -Id $lateId -Force -ErrorAction SilentlyContinue }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    (Get-Content -LiteralPath $cfg8) -replace 'WatchSeconds = 25', 'WatchSeconds = 4' | Set-Content -LiteralPath $cfg8
+    (Get-Content -LiteralPath $cfg8) -replace "CamPort      = $port7", "CamPort      = $($port7 + 50)" | Set-Content -LiteralPath $cfg8
+    $r = Invoke-Sync $cfg8
+    Assert ($r.ExitCode -eq 0 -and $sw.Elapsed.TotalSeconds -ge 4 -and $sw.Elapsed.TotalSeconds -lt 15) 'with no camera, a run watches for WatchSeconds and exits quietly'
 }
 finally {
     if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }

@@ -21,7 +21,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Check', 'OpenFootage', 'OpenLog', 'OpenSettings', 'SyncNow', 'Incident', 'SelfTest')]
+    [ValidateSet('Status', 'Check', 'SpeedTest', 'OpenFootage', 'OpenLog', 'OpenSettings', 'SyncNow', 'Incident', 'SelfTest')]
     [string]$Action = 'Status',
     [string[]]$File = @(),
     [string]$ScreenshotDir      # -Action SelfTest: also save pictures of the windows here
@@ -275,7 +275,7 @@ function Invoke-OpenSettingsFile {
 # Check setup window
 # ---------------------------------------------------------------------------
 
-function Show-CheckWindow($Owner = $null) {
+function Show-CheckWindow($Owner = $null, [switch]$StartSpeedTest) {
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'VIOFO Sync - Check setup'
     $form.BackColor = $Surface
@@ -355,9 +355,33 @@ function Show-CheckWindow($Owner = $null) {
         Start-Engine @('-CheckJson') $render
     }
 
+    $renderSpeed = {
+        param($text)
+        $box.Clear()
+        foreach ($line in (([string]$text) -split "`r?`n")) {
+            if (-not $line) { continue }
+            if ($line -match '^Result:') { & $write ($line + "`n") $Accent $FontBold }
+            elseif ($line -match "isn't reachable|still running|No video") { & $write ($line + "`n") $Red $FontBold }
+            else { & $write ($line + "`n") ([System.Drawing.SystemColors]::WindowText) $FontMain }
+        }
+        & $write "`nThe result is saved in the sync log.`n" $Gray $FontMain
+        $againButton.Enabled = $true
+        $speedButton.Enabled = $true
+    }
+    $runSpeed = {
+        $box.Clear()
+        & $write "Testing copy speed... this takes about 2 minutes.`n`n" $TextMain $FontBold
+        & $write "The camera has to be on Wi-Fi (engine running). Any sync in progress pauses after its current clip and carries on afterwards. Nothing in your footage folder changes.`n" $Gray $FontMain
+        $againButton.Enabled = $false
+        $speedButton.Enabled = $false
+        Start-Engine @('-SpeedTest') $renderSpeed
+    }
+
     $againButton = New-Button 'Run again' { & $runCheck }
+    $speedButton = New-Button 'Test copy speed' { & $runSpeed }
     $closeButton = New-Button 'Close' { $form.Close() }
     $buttons.Controls.Add($againButton)
+    $buttons.Controls.Add($speedButton)
     $buttons.Controls.Add($closeButton)
     $form.AcceptButton = $closeButton
     if ($script:SelfTest) {
@@ -367,7 +391,7 @@ function Show-CheckWindow($Owner = $null) {
         $form.Dispose()
         return $out
     }
-    $form.Add_Shown({ & $runCheck })
+    if ($StartSpeedTest) { $form.Add_Shown({ & $runSpeed }) } else { $form.Add_Shown({ & $runCheck }) }
     if ($Owner) { [void]$form.ShowDialog($Owner) } else { [void]$form.ShowDialog() }
 }
 
@@ -1382,8 +1406,7 @@ function Show-StatusWindow {
         switch ($taskState) {
             'Missing'  { $row.Text = 'Not set up - run Install again'; $row.ForeColor = $Red }
             'Disabled' { $row.Text = 'Off (turned off in Task Scheduler) - run Install again to turn it on'; $row.ForeColor = $Orange }
-            'Running'  { $row.Text = 'On - running now'; $row.ForeColor = $Green }
-            default    { $row.Text = 'On - checks for the camera every minute'; $row.ForeColor = $Green }
+            default    { $row.Text = 'On - watching for the camera'; $row.ForeColor = $Green }
         }
     }
 
@@ -1726,6 +1749,7 @@ try {
     switch ($Action) {
         'Status'       { Show-StatusWindow }
         'Check'        { Show-CheckWindow }
+        'SpeedTest'    { Show-CheckWindow -StartSpeedTest }
         'OpenFootage'  { Invoke-OpenFootage }
         'OpenLog'      { Invoke-OpenLog }
         'OpenSettings' { Show-SettingsWindow }

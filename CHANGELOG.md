@@ -3,6 +3,24 @@
 All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.6.0 (2026-12-28)
+
+### Added
+
+- **Faster start:** each automatic run now keeps watching for the camera for
+  up to 50 seconds (`WatchSeconds`), checking every 3 seconds. Copying starts
+  within a few seconds of the camera joining Wi-Fi instead of up to a minute
+  later, which matters when the window is only a minute or two.
+- **Test copy speed** (Start menu, and a button in Check setup; `-SpeedTest`
+  on the command line): measures copying with one, two and three connections
+  at once, connection and first-byte times, and whether the camera supports
+  split (range) downloads. Downloads to a temporary folder only. A sync in
+  progress pauses after its current clip and resumes on the next run.
+
+### Changed
+
+- The status window says "On - watching for the camera" for automatic sync.
+
 ## 1.5.0 (2026-12-28)
 
 ### Added

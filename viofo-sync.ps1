@@ -25,6 +25,13 @@
     Run a connection and setup check and print a plain-English checklist.
     -CheckJson prints the same as JSON (used by the Check setup window).
 
+.PARAMETER SpeedTest
+    Measure how fast clips copy from the camera: one connection, then two
+    and three at once, and whether the camera supports split (range)
+    downloads. Downloads to a temporary folder and deletes it afterwards;
+    nothing in the footage folder changes. -SpeedTestSeconds sets the length
+    of each test (default 20).
+
 .PARAMETER FindCamera
     Search this PC's local networks (and the configured camera's network) for
     a VIOFO camera and print what was found as JSON. Works before setup.
@@ -51,12 +58,14 @@ param(
     [switch]$CheckJson,
     [switch]$FindCamera,
     [switch]$Reorganize,
+    [switch]$SpeedTest,         # measure copy speed: 1, 2 and 3 connections, range support
+    [int]$SpeedTestSeconds = 20,
     [string[]]$ScanPrefix,      # -FindCamera: extra /24 networks to scan, e.g. 192.168.10
     [int]$ScanPort = 0,         # -FindCamera: port to try (default: CamPort or 80)
     [string]$ConfigPath
 )
 
-$ViofoSyncVersion = '1.5.0'
+$ViofoSyncVersion = '1.6.0'
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -175,6 +184,12 @@ $MaxAgeDays      = [double](Get-Setting 'MaxAgeDays' 0)
 $MinFreeGB       = [double](Get-Setting 'MinFreeGB' 20)
 $TargetFreeGB    = [double](Get-Setting 'TargetFreeGB' 30)
 $StaleDays       = [int](Get-Setting 'StaleDays' 5)
+# How long each run keeps watching for the camera before giving up. The task
+# starts every minute; watching in between means copying starts within a few
+# seconds of the camera joining Wi-Fi instead of up to a minute later.
+$WatchSeconds    = [int](Get-Setting 'WatchSeconds' 50)
+if ($WatchSeconds -lt 0) { $WatchSeconds = 0 }
+if ($WatchSeconds -gt 600) { $WatchSeconds = 600 }
 $PruneExtensions = @(Get-Setting 'PruneExtensions' @('.MP4', '.TS'))
 $VerifyNewest    = [int](Get-Setting 'VerifyNewest' 3)
 $DownloadExtensions = @(Get-Setting 'DownloadExtensions' @('.MP4', '.TS', '.JPG'))
@@ -435,6 +450,30 @@ function Invoke-CamGet([string]$Url) {
     $out = & $Curl -s -f --connect-timeout $Timeout --max-time 30 -- $Url 2>$null
     if ($LASTEXITCODE -ne 0) { return $null }
     return ($out -join "`n")
+}
+
+# Quick check: does anything answer on the camera's port? (about 1 second)
+function Test-CameraPort([int]$TimeoutMs = 1000) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $task = $client.ConnectAsync($CamIP, $CamPort)
+        return ($task.Wait($TimeoutMs) -and $client.Connected)
+    } catch { return $false }
+    finally { $client.Close() }
+}
+
+# Waits up to $Seconds for the camera to appear, checking every few seconds.
+function Wait-ForCamera([int]$Seconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $started = Get-Date
+        if (Test-PauseRequested) { return $false }
+        if ((Test-CameraPort) -and (Test-CameraOnline)) { return $true }
+        Set-SyncProgress @{ Phase = 'offline' }   # keeps "Sync now" answers current
+        $pause = 3 - ((Get-Date) - $started).TotalSeconds
+        if ($pause -gt 0) { Start-Sleep -Milliseconds ([int]($pause * 1000)) }
+    }
+    return $false
 }
 
 function Test-CameraOnline {
@@ -756,7 +795,28 @@ function Set-SyncProgress([hashtable]$Changes) {
 $mutexName = 'viofo-sync-' + [Environment]::UserName
 $mutex = New-Object System.Threading.Mutex -ArgumentList $false, $mutexName
 $haveLock = $false
-try { $haveLock = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $haveLock = $true }
+# A speed test asks a running sync to step aside after its current clip,
+# then waits for it (up to 5 minutes).
+$PauseFile = Join-Path $StateDir 'speedtest-running'
+function Test-PauseRequested {
+    if (-not (Test-Path -LiteralPath $PauseFile)) { return $false }
+    return ((Get-Date) - (Get-Item -LiteralPath $PauseFile).LastWriteTime).TotalMinutes -lt 15
+}
+$lockWait = 0
+if ($SpeedTest) {
+    Set-Content -LiteralPath $PauseFile -Value (Get-Date -Format o)
+    $lockWait = 300000
+    Write-Host 'Waiting for any sync in progress to pause...'
+} elseif (Test-PauseRequested) {
+    Write-Host 'A speed test is running; skipping this sync.'
+    exit 0
+}
+try { $haveLock = $mutex.WaitOne($lockWait) } catch [System.Threading.AbandonedMutexException] { $haveLock = $true }
+if (-not $haveLock -and $SpeedTest) {
+    Remove-Item -LiteralPath $PauseFile -Force -ErrorAction SilentlyContinue
+    Write-Host "A sync is still running after 5 minutes. Try the speed test again later."
+    exit 2
+}
 if (-not $haveLock) {
     Write-Host "Another sync is already running."
     exit 0
@@ -1219,6 +1279,94 @@ function Invoke-Reorganize {
     return [pscustomobject]@{ Moved = $moved; Skipped = $skipped }
 }
 
+function Invoke-SpeedTest([int]$Seconds) {
+    $Seconds = [Math]::Max(5, [Math]::Min(120, $Seconds))
+    Write-Host "VIOFO Sync speed test (camera $CamIP, $Seconds seconds per test)"
+    if (-not (Test-CameraOnline)) {
+        Write-Host "The camera isn't reachable at $CamIP. Start the engine (or turn the camera's Wi-Fi on) and try again."
+        return 2
+    }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $files = @(Get-CamFiles '/DCIM' $DestDir)
+    $listMs = $sw.ElapsedMilliseconds
+    $videos = @($files | Where-Object { $_.Name -match '\.(MP4|TS)$' } |
+        Sort-Object @{ Expression = { [int64]$_.ListedBytes } } -Descending | Select-Object -First 3)
+    Write-Host ("Listing the camera's {0} file(s) took {1:N1} s." -f $files.Count, ($listMs / 1000))
+    if ($videos.Count -eq 0) { Write-Host 'No video clips on the camera to test with.'; return 2 }
+
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('viofo-speedtest-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+    $results = [ordered]@{}
+    try {
+        # Range (split download) support: ask for the first kilobyte.
+        $hdr = Join-Path $tmpDir 'range.hdr'
+        $null = & $Curl -s -r 0-1023 --connect-timeout $Timeout --max-time 15 -D $hdr -o $NullDevice -- $videos[0].Url 2>$null
+        $status = ''
+        if (Test-Path -LiteralPath $hdr) { $status = [string](Get-Content -LiteralPath $hdr -TotalCount 1) }
+        $rangeOk = $status -match '^HTTP/\S+\s+206'
+        $results['RangeSupported'] = [bool]$rangeOk
+
+        $counts = @(1)
+        if ($CurlVersion -ge [version]'7.66') {
+            if ($videos.Count -ge 2) { $counts += 2 }
+            if ($videos.Count -ge 3) { $counts += 3 }
+        }
+        foreach ($n in $counts) {
+            $curlArgs = @('-s', '--connect-timeout', $Timeout, '--max-time', $Seconds, '-w', '%{size_download} %{time_connect} %{time_starttransfer}\n')
+            if ($n -gt 1) { $curlArgs += @('--parallel', '--parallel-immediate', '--parallel-max', $n) }
+            for ($i = 0; $i -lt $n; $i++) {
+                $curlArgs += @('-o', (Join-Path $tmpDir "t$n-$i.bin"), $videos[$i].Url)
+            }
+            Write-Host ("Testing {0} connection(s)..." -f $n)
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $lines = @(& $Curl @curlArgs 2>$null)
+            $secs = [Math]::Max(0.1, $sw.Elapsed.TotalSeconds)
+            $bytes = [int64]0; $connect = 0.0; $first = 0.0
+            foreach ($l in $lines) {
+                $parts = ([string]$l).Trim() -split '\s+'
+                if ($parts.Count -ge 3) {
+                    $bytes += [int64][double]::Parse($parts[0], [Globalization.CultureInfo]::InvariantCulture)
+                    $connect = [Math]::Max($connect, [double]::Parse($parts[1], [Globalization.CultureInfo]::InvariantCulture))
+                    $first = [Math]::Max($first, [double]::Parse($parts[2], [Globalization.CultureInfo]::InvariantCulture))
+                }
+            }
+            Get-ChildItem -LiteralPath $tmpDir -Filter "t$n-*.bin" | Remove-Item -Force -ErrorAction SilentlyContinue
+            $rate = $bytes / $secs
+            $results["Connections$n"] = [pscustomobject]@{ Bytes = $bytes; Seconds = [Math]::Round($secs, 1); MBps = [Math]::Round($rate / 1MB, 2)
+                                                          ConnectMs = [int]($connect * 1000); FirstByteMs = [int]($first * 1000) }
+            Write-Host ("  {0} connection(s): {1:N1} MB in {2:N1} s = {3:N2} MB/s (connect {4} ms, first byte {5} ms)" -f
+                $n, ($bytes / 1MB), $secs, ($rate / 1MB), [int]($connect * 1000), [int]($first * 1000))
+            Start-Sleep -Seconds 2
+        }
+    } finally {
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($rangeOk) { Write-Host 'Split (range) downloads: supported.' } else { Write-Host "Split (range) downloads: not supported (answer: $status)." }
+    $one = $results['Connections1'].MBps
+    $best = 1; $bestRate = $one
+    foreach ($n in 2, 3) {
+        if ($results.Contains("Connections$n") -and $results["Connections$n"].MBps -gt $bestRate) { $best = $n; $bestRate = $results["Connections$n"].MBps }
+    }
+    if ($best -gt 1 -and $one -gt 0 -and $bestRate -ge $one * 1.2) {
+        Write-Host ("Result: {0} connections at once were {1:N0}% faster than one." -f $best, (($bestRate / $one - 1) * 100))
+    } else {
+        Write-Host 'Result: more connections at once did not help much. The Wi-Fi link or the camera itself is the limit.'
+    }
+    Write-SyncLog ("Speed test: 1 connection {0} MB/s; best {1} connection(s) {2} MB/s; range {3}" -f $one, $best, $bestRate, $rangeOk)
+    $results['Best'] = $best
+    $results | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $StateDir 'speedtest.json') -Encoding UTF8
+    return 0
+}
+
+if ($SpeedTest) {
+    try { exit (Invoke-SpeedTest $SpeedTestSeconds) }
+    finally {
+        Remove-Item -LiteralPath $PauseFile -Force -ErrorAction SilentlyContinue
+        $mutex.ReleaseMutex(); $mutex.Dispose()
+    }
+}
+
 if ($Reorganize) {
     try {
         if ($FolderLayout -ne 'ByDate') {
@@ -1247,11 +1395,13 @@ try {
         Invoke-DailyAgePrune
         Invoke-StaleCheck
         Invoke-UpdateCheck
-        exit 0
+        if ($WatchSeconds -le 0 -or -not (Wait-ForCamera $WatchSeconds)) { exit 0 }
+        $script:WaitedForCamera = $true
     }
     Set-SyncProgress @{ Phase = 'listing' }
 
     Write-SyncLog "Camera detected at $CamIP - starting sync (viofo-sync v$ViofoSyncVersion)"
+    $script:SyncStarted = Get-Date
 
     # Clean up partial downloads left by an interrupted run.
     Get-ChildItem -LiteralPath $DestDir -Recurse -File -Filter '*.partial*' -ErrorAction SilentlyContinue |
@@ -1277,6 +1427,7 @@ try {
     Set-SyncProgress @{ Phase = 'copying'; Total = $queue.Count; Index = 0; CopyStarted = $copyStart.ToString('o'); CopiedBytes = 0 }
     foreach ($f in $queue) {
         if (-not (Test-RoomToDownload)) { break }
+        if (Test-PauseRequested) { Write-SyncLog 'Pausing for a speed test.'; break }
         $index++
         # The clip's size (from the camera) lets the window show "X of Y MB" and time left.
         $currentSize = Get-RemoteLength $f.Url

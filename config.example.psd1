@@ -22,6 +22,11 @@
     # Settings > "By date" can move existing footage into date folders.
     FolderLayout = 'ByDate'
 
+    # How long each automatic run keeps watching for the camera (seconds).
+    # The task starts every minute; watching in between lets copying start
+    # within a few seconds of the camera joining Wi-Fi. 0 = check once per run.
+    WatchSeconds = 50
+
     # What to copy from the camera:
     #   'All'    - everything: locked clips first, then the newest (default)
     #   'Locked' - only locked (emergency) clips, including parking events, and
