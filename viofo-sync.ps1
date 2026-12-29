@@ -56,7 +56,7 @@ param(
     [string]$ConfigPath
 )
 
-$ViofoSyncVersion = '1.4.0'
+$ViofoSyncVersion = '1.4.1'
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'

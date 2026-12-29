@@ -20,7 +20,7 @@ Locked/emergency clips are never deleted.
 > that bash script in PowerShell for Windows and adds a few features. If you
 > use macOS or Linux, use the original.
 
-Current version: **1.4.0** ([changelog](CHANGELOG.md)). Tested with a VIOFO
+Current version: **1.4.1** ([changelog](CHANGELOG.md)). Tested with a VIOFO
 A229 Plus. It should also work with other VIOFO cameras that support Wi-Fi
 Station Mode (A229 Pro/Ultra, A329, A139, A119 Mini 2). Reports for other
 models are welcome.

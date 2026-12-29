@@ -3,7 +3,9 @@
 All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 1.4.1 (2026-12-28)
+
+Window fixes after reviewing 1.4.0 on Windows.
 
 ### Fixed
 - Settings: the update-check option's text was cut off. It's now a short
