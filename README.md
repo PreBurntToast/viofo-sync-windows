@@ -110,11 +110,6 @@ camera records over them. The card holds roughly the last one to two weeks,
 so you can still pull a clip from it after the fact. A lower recording
 bitrate in the camera's settings also fits more into each window.
 
-To see what your own setup manages, use **Start → VIOFO Sync → Test copy
-speed** (also in Check setup) while the camera is on Wi-Fi. It measures one,
-two and three connections at once and whether the camera supports split
-downloads, without touching your footage.
-
 To copy everything, the camera has to stay reachable while it isn't
 recording at full rate:
 
@@ -208,6 +203,11 @@ Everything is in the Start menu under **VIOFO Sync**:
 | **Settings** | Settings window: camera address (with **Find camera**), footage folder, folder layout, size/age/free-space limits, incidents folder, notifications and the update check. **Edit settings file...** opens the full file for advanced options. |
 | **View sync log** | Shows exactly what each sync did |
 | **Uninstall VIOFO Sync** | Removes the program (your footage is kept) |
+
+You never need to keep a window open. Syncing is done in the background by a
+hidden scheduled task, whether or not the status window is open. Closing the
+window, even during a **Sync now**, doesn't stop a copy. Syncing pauses only
+while you're signed out of Windows or the PC is asleep or off.
 
 Windows notifications tell you when clips are copied, when the camera went
 offline before everything was copied (normal, since the rest copies on later

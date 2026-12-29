@@ -309,7 +309,6 @@ $items = @(
     @('Open dashcam footage', 'OpenFootage',  'Open the folder with your copied dashcam clips'),
     @('Sync now',             'SyncNow',      'Look for the camera and copy new clips right away'),
     @('Check setup',          'Check',        'Check the camera connection, footage folder, automatic sync and sleep settings, with tips'),
-    @('Test copy speed',      'SpeedTest',    'Measure how fast clips copy from the camera (the camera must be on Wi-Fi)'),
     @('Settings',             'OpenSettings', 'Change the camera address, footage folder and limits'),
     @('View sync log',        'OpenLog',      'See exactly what each sync did')
 )
@@ -319,7 +318,7 @@ foreach ($it in $items) {
 }
 New-Shortcut (Join-Path $MenuDir 'Uninstall VIOFO Sync.lnk') (Join-Path $env:SystemRoot 'System32\cmd.exe') `
     ("/c `"`"{0}`"`"" -f (Join-Path $InstallDir 'Uninstall.cmd')) 'Remove VIOFO Sync (your footage is kept)' $icon
-Write-Host "Added to the Start menu: VIOFO Sync, Open dashcam footage, Sync now, Check setup, Test copy speed, Settings, View sync log."
+Write-Host "Added to the Start menu: VIOFO Sync, Open dashcam footage, Sync now, Check setup, Settings, View sync log."
 
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'VIOFO Sync.lnk'
 if (Ask-YesNo "Also put a VIOFO Sync shortcut on the desktop?" $true) {

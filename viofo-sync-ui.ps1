@@ -21,7 +21,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Check', 'SpeedTest', 'OpenFootage', 'OpenLog', 'OpenSettings', 'SyncNow', 'Incident', 'SelfTest')]
+    [ValidateSet('Status', 'Check', 'OpenFootage', 'OpenLog', 'OpenSettings', 'SyncNow', 'Incident', 'SelfTest')]
     [string]$Action = 'Status',
     [string[]]$File = @(),
     [string]$ScreenshotDir      # -Action SelfTest: also save pictures of the windows here
@@ -275,7 +275,7 @@ function Invoke-OpenSettingsFile {
 # Check setup window
 # ---------------------------------------------------------------------------
 
-function Show-CheckWindow($Owner = $null, [switch]$StartSpeedTest) {
+function Show-CheckWindow($Owner = $null) {
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'VIOFO Sync - Check setup'
     $form.BackColor = $Surface
@@ -355,33 +355,9 @@ function Show-CheckWindow($Owner = $null, [switch]$StartSpeedTest) {
         Start-Engine @('-CheckJson') $render
     }
 
-    $renderSpeed = {
-        param($text)
-        $box.Clear()
-        foreach ($line in (([string]$text) -split "`r?`n")) {
-            if (-not $line) { continue }
-            if ($line -match '^Result:') { & $write ($line + "`n") $Accent $FontBold }
-            elseif ($line -match "isn't reachable|still running|No video") { & $write ($line + "`n") $Red $FontBold }
-            else { & $write ($line + "`n") ([System.Drawing.SystemColors]::WindowText) $FontMain }
-        }
-        & $write "`nThe result is saved in the sync log.`n" $Gray $FontMain
-        $againButton.Enabled = $true
-        $speedButton.Enabled = $true
-    }
-    $runSpeed = {
-        $box.Clear()
-        & $write "Testing copy speed... this takes about 2 minutes.`n`n" $TextMain $FontBold
-        & $write "The camera has to be on Wi-Fi (engine running). Any sync in progress pauses after its current clip and carries on afterwards. Nothing in your footage folder changes.`n" $Gray $FontMain
-        $againButton.Enabled = $false
-        $speedButton.Enabled = $false
-        Start-Engine @('-SpeedTest') $renderSpeed
-    }
-
     $againButton = New-Button 'Run again' { & $runCheck }
-    $speedButton = New-Button 'Test copy speed' { & $runSpeed }
     $closeButton = New-Button 'Close' { $form.Close() }
     $buttons.Controls.Add($againButton)
-    $buttons.Controls.Add($speedButton)
     $buttons.Controls.Add($closeButton)
     $form.AcceptButton = $closeButton
     if ($script:SelfTest) {
@@ -391,7 +367,7 @@ function Show-CheckWindow($Owner = $null, [switch]$StartSpeedTest) {
         $form.Dispose()
         return $out
     }
-    if ($StartSpeedTest) { $form.Add_Shown({ & $runSpeed }) } else { $form.Add_Shown({ & $runCheck }) }
+    $form.Add_Shown({ & $runCheck })
     if ($Owner) { [void]$form.ShowDialog($Owner) } else { [void]$form.ShowDialog() }
 }
 
@@ -1362,8 +1338,20 @@ function Show-StatusWindow {
     $root.Controls.Add($header, 0, 0)
     $root.Controls.Add($statusCard, 0, 1)
     $root.Controls.Add($details, 0, 2)
+    # Copying is done by the hidden scheduled task, not by this window.
+    $footNote = New-Object System.Windows.Forms.Label
+    $footNote.Text = 'Syncing runs in the background on its own. You can close this window at any time; copying carries on.'
+    $footNote.Dock = 'Bottom'
+    $footNote.AutoSize = $false
+    $footNote.Height = 22
+    $footNote.ForeColor = $TextMuted
+    $footNote.BackColor = $Backdrop
+    $footNote.TextAlign = 'MiddleLeft'
+    $footNote.AutoEllipsis = $true
+
     $form.Controls.Add($root)
     $form.Controls.Add($buttons)
+    $form.Controls.Add($footNote)
 
     # Long messages wrap to the card's width.
     $relayout = {
@@ -1597,10 +1585,12 @@ function Show-StatusWindow {
         $out['Title'] = "$($title.Text) $($version.Text)"
         $out['Subtitle'] = $subtitle.Text
         $out['Buttons'] = @($buttons.Controls | ForEach-Object { $_.Text })
+        $out['FootNote'] = $footNote.Text
         # Shrunk window: the buttons must stay inside the visible area.
         $form.ClientSize = New-Object System.Drawing.Size(560, 360)
         $form.PerformLayout()
-        if ($buttons.Dock -ne 'Bottom' -or $buttons.Bottom -gt $form.ClientSize.Height -or -not $root.AutoScroll) { $out['SmallWindowButtons'] = 'hidden' }
+        if ($buttons.Dock -ne 'Bottom' -or $buttons.Bottom -gt $form.ClientSize.Height -or -not $root.AutoScroll -or
+            $footNote.Bottom -gt $form.ClientSize.Height -or $footNote.Top -lt $buttons.Bottom) { $out['SmallWindowButtons'] = 'hidden' }
         else { $out['SmallWindowButtons'] = 'visible' }
         $form.ClientSize = New-Object System.Drawing.Size(644, 620)
         if ($script:ScreenshotDir) {
@@ -1652,6 +1642,7 @@ function Invoke-SelfTest {
     $st = Show-StatusWindow
     if ($st['Title'] -ne 'VIOFO Sync v9.9.9') { $failures += "title: $($st['Title'])" }
     if ($st['Subtitle'] -notmatch 'Camera not connected') { $failures += "subtitle: $($st['Subtitle'])" }
+    if ($st['FootNote'] -notmatch 'close this window') { $failures += "footnote: $($st['FootNote'])" }
     if ($st['SmallWindowButtons'] -ne 'visible') { $failures += 'buttons hidden in a small window' }
     if (($st['Buttons'] -join ',') -ne 'Sync now,Open footage,Check setup,Settings,View log,Get update') { $failures += "buttons: $($st['Buttons'] -join ',')" }
     if ($st['Last sync'] -notmatch 'copied 6 clip\(s\) \(1 locked\) at 9\.4 MB/s average') { $failures += "last sync: $($st['Last sync'])" }
@@ -1752,7 +1743,6 @@ try {
     switch ($Action) {
         'Status'       { Show-StatusWindow }
         'Check'        { Show-CheckWindow }
-        'SpeedTest'    { Show-CheckWindow -StartSpeedTest }
         'OpenFootage'  { Invoke-OpenFootage }
         'OpenLog'      { Invoke-OpenLog }
         'OpenSettings' { Show-SettingsWindow }
