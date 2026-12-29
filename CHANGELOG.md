@@ -17,6 +17,10 @@ All notable changes to this project are listed here. Versions follow
 - The self-test's window pictures are captured from the screen, so the
   Check setup window's text shows too.
 
+### Documentation
+- Testing and release notes moved from the README to `CONTRIBUTING.md`,
+  so the README stays about using VIOFO Sync.
+
 ## 1.4.0 (2026-12-28)
 
 ### Added

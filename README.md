@@ -344,36 +344,6 @@ See [`config.example.psd1`](config.example.psd1).
   PowerShell window instead, which may flash briefly. Re-run `install.ps1`
   after VBScript is removed.
 
-## Testing
-
-`tests/Test-ViofoSync.ps1` runs the script against a simulated camera
-(`tests/mock-camera.py`, which needs Python 3). The tests cover downloading,
-the download order, interrupted syncs and the backlog, status and check
-output, date folders and moving existing footage into them, the camera
-finder, the update check, the size and age limits, locked-clip and incident
-protection, not downloading again, re-fetching
-grown clips, never calling delete links, refusing hostile files, the
-file-size cap, the low-disk stop and offline behaviour.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\tests\Test-ViofoSync.ps1
-```
-
-GitHub Actions runs the same tests on Windows for every push, in both
-Windows PowerShell 5.1 and PowerShell 7. It also runs
-`viofo-sync-ui.ps1 -Action SelfTest`, which builds the status, Check setup,
-Settings and Save as incident windows with sample data (without showing
-them), checks what they would display, and tests saving settings and
-incidents.
-
-## Releasing (maintainers)
-
-Releases are automatic. Bump the version in `viofo-sync.ps1`
-(`$ViofoSyncVersion`), `install.ps1` (`$Version`) and README ("Current
-version"), add a `## x.y.z` section to CHANGELOG.md, and push to `main`. If
-the Windows tests pass, GitHub Actions creates the `vx.y.z` tag and the
-release with the ZIP and notes.
-
 ## Differences from the original
 
 | | [viofo-sync](https://github.com/johanthoren/viofo-sync) (original) | This port |
