@@ -627,3 +627,4 @@ finally {
 
 Write-Host ("`n{0} passed, {1} failed" -f $script:passed, $script:failed)
 if ($script:failed -gt 0) { exit 1 }
+exit 0   # the last test ran the engine with a deliberate error; don't pass its exit code on
