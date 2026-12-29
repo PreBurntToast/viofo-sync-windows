@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+# Read-only by default; only the release job below may create tags and releases.
+permissions:
+  contents: read
+
 jobs:
   windows-powershell-5:
     runs-on: windows-latest
@@ -41,3 +45,59 @@ jobs:
       - name: End-to-end tests (PowerShell 7)
         shell: pwsh
         run: ./tests/Test-ViofoSync.ps1
+
+  # Publishes a release when a new version reaches main and the tests above
+  # pass. The version comes from $ViofoSyncVersion in viofo-sync.ps1. Nothing
+  # happens if a release for that version already exists.
+  release:
+    needs: windows-powershell-5
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Read the version
+        id: ver
+        run: |
+          ver=$(sed -n "s/^\$ViofoSyncVersion = '\([0-9][0-9.]*\)'.*/\1/p" viofo-sync.ps1 | head -1)
+          if [ -z "$ver" ]; then echo "No version found in viofo-sync.ps1"; exit 1; fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$ver" >/dev/null; then
+            echo "v$ver already exists - nothing to release."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check the version is consistent
+        if: steps.ver.outputs.exists == 'false'
+        run: |
+          ver='${{ steps.ver.outputs.version }}'
+          grep -q "^\$Version    = '$ver'" install.ps1 || { echo "install.ps1 \$Version is not $ver"; exit 1; }
+          grep -q "^## $ver " CHANGELOG.md || { echo "CHANGELOG.md has no '## $ver' section"; exit 1; }
+          grep -q "Current version: \*\*$ver\*\*" README.md || { echo "README.md 'Current version' is not $ver"; exit 1; }
+      - name: Build the download and release notes
+        if: steps.ver.outputs.exists == 'false'
+        run: |
+          ver='${{ steps.ver.outputs.version }}'
+          # The download has what users need (tests and CI files are left out
+          # via export-ignore in .gitattributes). Line endings follow .gitattributes.
+          git archive --format=zip --prefix="viofo-sync-windows-$ver/" -o "viofo-sync-windows-$ver.zip" HEAD
+          awk -v v="## $ver " 'index($0, v) == 1 { on = 1; next } on && /^## / { exit } on { print }' CHANGELOG.md > notes.md
+          {
+            echo
+            echo "**Install or update:** download \`viofo-sync-windows-$ver.zip\` below, right-click it > Properties > Unblock, unzip, and double-click \`Install.cmd\`. Updating keeps your settings."
+          } >> notes.md
+          cat notes.md
+      - name: Publish the release
+        if: steps.ver.outputs.exists == 'false'
+        run: |
+          ver='${{ steps.ver.outputs.version }}'
+          gh release create "v$ver" "viofo-sync-windows-$ver.zip" \
+            --target "$GITHUB_SHA" \
+            --title "VIOFO Sync for Windows $ver" \
+            --notes-file notes.md

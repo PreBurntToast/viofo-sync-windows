@@ -59,6 +59,12 @@ All notable changes to this project are listed here. Versions follow
   adds the right-click entry (7 steps).
 - GitHub Actions: `actions/checkout@v5` and `actions/setup-python@v6`
   (Node.js 24).
+- **Automatic releases.** When a new version reaches `main` and the Windows
+  tests pass, GitHub Actions creates the `v<version>` tag and the release.
+  It uses this version's CHANGELOG section as the notes and attaches a
+  ready-to-install ZIP (without the tests and CI files). It first checks
+  that the version matches in `viofo-sync.ps1`, `install.ps1`, README and
+  CHANGELOG, and does nothing if that release already exists.
 
 ### Fixed
 - **Cameras that refuse HEAD requests** (seen on an A229 Plus): the "clip

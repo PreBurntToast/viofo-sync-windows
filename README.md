@@ -366,6 +366,14 @@ Settings and Save as incident windows with sample data (without showing
 them), checks what they would display, and tests saving settings and
 incidents.
 
+## Releasing (maintainers)
+
+Releases are automatic. Bump the version in `viofo-sync.ps1`
+(`$ViofoSyncVersion`), `install.ps1` (`$Version`) and README ("Current
+version"), add a `## x.y.z` section to CHANGELOG.md, and push to `main`. If
+the Windows tests pass, GitHub Actions creates the `vx.y.z` tag and the
+release with the ZIP and notes.
+
 ## Differences from the original
 
 | | [viofo-sync](https://github.com/johanthoren/viofo-sync) (original) | This port |
