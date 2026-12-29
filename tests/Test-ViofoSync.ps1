@@ -505,6 +505,51 @@ try {
     (Get-Content -LiteralPath $cfg8) -replace "CamPort      = $port7", "CamPort      = $($port7 + 50)" | Set-Content -LiteralPath $cfg8
     $r = Invoke-Sync $cfg8
     Assert ($r.ExitCode -eq 0 -and $sw.Elapsed.TotalSeconds -ge 4 -and $sw.Elapsed.TotalSeconds -lt 15) 'with no camera, a run watches for WatchSeconds and exits quietly'
+    Write-Host "`nResuming a clip that was cut off mid-copy"
+    if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; $server = $null }
+    $cam9 = Join-Path $work 'camera9'
+    $dest9 = Join-Path $work 'footage9'
+    New-Item -ItemType Directory -Force -Path (Join-Path $cam9 'DCIM/Movie'), $dest9 | Out-Null
+    $rs = (Get-Date).AddHours(-1).ToString('yyyy_MMdd_HHmmss') + '_R001F.MP4'
+    $rsBytes = New-Object byte[] 3000000
+    (New-Object Random 9).NextBytes($rsBytes)
+    [IO.File]::WriteAllBytes((Join-Path $cam9 "DCIM/Movie/$rs"), $rsBytes)
+    $port9 = $port + 9
+    $cfg9 = Write-Config 0 '' $dest9 $port9
+    $env:MOCK_CUT_AFTER = '1000000'
+    try { $server = Start-MockCamera $cam9 $port9 } finally { Remove-Item Env:MOCK_CUT_AFTER }
+    $r = Invoke-Sync $cfg9
+    $part = Join-Path $dest9 "Movie/$rs.partial"
+    Assert ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -eq 1000000) 'a cut-off copy keeps its partial file'
+    Assert ($r.Output -match 'Interrupted after') 'log says the copy was interrupted'
+    Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+    $server = Start-MockCamera $cam9 $port9
+    Remove-Item -LiteralPath $reqLog -Force -ErrorAction SilentlyContinue
+    $r = Invoke-Sync $cfg9
+    $final = Join-Path $dest9 "Movie/$rs"
+    Assert ($r.Output -match 'Resuming from' -and $r.Output -match 'resumed\)') 'next sync resumes the clip'
+    Assert ((Test-Path -LiteralPath $final) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($final)) -eq [Convert]::ToBase64String($rsBytes)) 'resumed clip matches the camera byte for byte'
+    Assert (-not (Test-Path -LiteralPath $part)) 'partial file is gone after resuming'
+    $lr = Get-LastRun
+    Assert ($lr.CopiedBytes -eq 2000000) "only the missing part was copied again ($($lr.CopiedBytes) bytes)"
+
+    Write-Host "`nA camera that ignores range requests"
+    Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $final -Force
+    Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'viofo-sync/downloaded.txt') -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllBytes($part, $rsBytes[0..499999])
+    $env:MOCK_NO_RANGE = '1'
+    try { $server = Start-MockCamera $cam9 $port9 } finally { Remove-Item Env:MOCK_NO_RANGE }
+    $r = Invoke-Sync $cfg9
+    Assert ($r.Output -match 'copying the clip from the start') 'falls back to copying from the start'
+    Assert ((Test-Path -LiteralPath $final) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($final)) -eq [Convert]::ToBase64String($rsBytes)) 'clip is complete and correct after the fallback'
+
+    Write-Host "`nOld partial files are cleaned up"
+    $oldPart = Join-Path $dest9 'Movie/2020_0101_000000_0001F.MP4.partial'
+    Set-Content -LiteralPath $oldPart -Value 'x'
+    (Get-Item -LiteralPath $oldPart).LastWriteTime = (Get-Date).AddDays(-4)
+    $r = Invoke-Sync $cfg9
+    Assert (-not (Test-Path -LiteralPath $oldPart)) 'a partial file untouched for 3+ days is removed'
 }
 finally {
     if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }

@@ -18,6 +18,11 @@ when parking mode starts.
 Set the environment variable MOCK_NO_HEAD=1 to refuse HEAD requests, like
 some real cameras do.
 
+Real files support Range requests ("bytes=N-" and "bytes=N-M"), like the
+A229 Plus. MOCK_NO_RANGE=1 ignores Range headers. MOCK_CUT_AFTER=N sends only
+the first N bytes of a whole-file GET and then drops the connection, to
+imitate Wi-Fi dropping mid-clip.
+
 Usage: python3 mock-camera.py ROOT_DIR PORT REQUEST_LOG [N]
 """
 import http.server
@@ -130,10 +135,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if os.path.isfile(fs_path):
             with open(fs_path, "rb") as f:
                 data = f.read()
+            total = len(data)
+            rng = self.headers.get("Range")
+            cut = int(os.environ.get("MOCK_CUT_AFTER", "0") or 0)
+            if rng and os.environ.get("MOCK_NO_RANGE") != "1" and rng.startswith("bytes="):
+                start_s, _, end_s = rng[6:].partition("-")
+                start = int(start_s or 0)
+                end = int(end_s) if end_s else total - 1
+                if start >= total:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.end_headers()
+                    return
+                end = min(end, total - 1)
+                body = data[start:end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if not head:
+                    try:
+                        self.wfile.write(body)
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                return
             self.send_response(200)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(total))
             self.end_headers()
             if not head:
+                if cut and cut < total:
+                    try:
+                        self.wfile.write(data[:cut])
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    self.close_connection = True
+                    try:
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
                 try:
                     self.wfile.write(data)
                     self.wfile.flush()

@@ -16,6 +16,11 @@ All notable changes to this project are listed here. Versions follow
   at once, connection and first-byte times, and whether the camera supports
   split (range) downloads. Downloads to a temporary folder only. A sync in
   progress pauses after its current clip and resumes on the next run.
+- **Resume partly copied clips.** When the camera drops off Wi-Fi mid-clip,
+  the part already copied is kept and the next sync carries on from there
+  (cameras that support range requests, such as the A229 Plus). Otherwise the
+  clip starts over, as before. Partial files untouched for 3 days are cleaned
+  up.
 
 ### Changed
 

@@ -300,7 +300,8 @@ When the camera is reachable, the script:
    parking mode), it stops straight away and counts what's still waiting.
    The rest copies on later trips. Each file is saved as
    `.partial` and renamed only when complete. A stalled transfer (for example,
-   when you drive away) is stopped after 60 seconds.
+   when you drive away) is stopped after 60 seconds, and the part already
+   copied is kept: the next sync resumes that clip where it stopped.
 3. Re-checks the newest few clips in each folder. If one was copied while the
    camera was still recording it, the full clip is downloaded again.
 4. Deletes old clips again, if needed, to get back under the limits.

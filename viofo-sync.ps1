@@ -1012,11 +1012,48 @@ function Save-CamFile([string]$Url, [string]$LocalFile, [string]$Label, [string]
     # window can read the clip's size (Content-Length) even from cameras that
     # don't answer HEAD requests.
     $hdr = "$tmp.hdr"
-    $speedOut = & $Curl -s -f -R --connect-timeout $Timeout --speed-limit 10240 --speed-time 60 `
-        --max-filesize $MaxFileBytes -w '%{speed_download}' -D $hdr -o $tmp -- $Url 2>$null
-    $code = $LASTEXITCODE
+    # Resume a clip that was partly copied last time (the Wi-Fi dropped
+    # mid-clip), if the camera supports range requests. Recordings only ever
+    # grow at the end, so the bytes already copied are still valid.
+    $resumeFrom = [int64]0
+    if (Test-Path -LiteralPath $tmp) {
+        $resumeFrom = (Get-Item -LiteralPath $tmp).Length
+        if ($resumeFrom -ge $MaxFileBytes) { Remove-Item -LiteralPath $tmp -Force; $resumeFrom = 0 }
+    }
+    $code = 0
+    $speedOut = $null
+    foreach ($attempt in 1, 2) {
+        $curlArgs = @('-s', '-f', '-R', '--connect-timeout', $Timeout, '--speed-limit', 10240, '--speed-time', 60,
+                      '--max-filesize', $MaxFileBytes, '-w', '%{speed_download}', '-D', $hdr, '-o', $tmp)
+        if ($resumeFrom -gt 0) {
+            $curlArgs += @('-C', '-')
+            Write-SyncLog ("  Resuming from {0:N0} MB already copied" -f ($resumeFrom / 1MB))
+        }
+        $speedOut = & $Curl @curlArgs -- $Url 2>$null
+        $code = $LASTEXITCODE
+        # 33: the camera ignored the range request. 22 (HTTP 416): the part we
+        # have doesn't fit the clip on the camera any more. Start that clip over.
+        if ($resumeFrom -gt 0 -and ($code -eq 33 -or $code -eq 22)) {
+            Write-SyncLog '  Could not resume; copying the clip from the start'
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            $resumeFrom = 0
+            continue
+        }
+        break
+    }
+    # A resumed copy must end at the total size the camera gave (Content-Range).
+    $expected = $null
+    if (Test-Path -LiteralPath $hdr) {
+        $hdrText = Get-Content -LiteralPath $hdr -Raw -ErrorAction SilentlyContinue
+        if ($hdrText -match '(?im)^\s*Content-Range:\s*bytes\s+\d+-\d+/(\d+)') { $expected = [int64]$Matches[1] }
+    }
     Remove-Item -LiteralPath $hdr -Force -ErrorAction SilentlyContinue
     $ok = ($code -eq 0) -and (Test-Path -LiteralPath $tmp) -and ((Get-Item -LiteralPath $tmp).Length -gt 0)
+    if ($ok -and $null -ne $expected -and (Get-Item -LiteralPath $tmp).Length -ne $expected) {
+        Write-SyncLog '  Resumed copy has the wrong size; it will be copied again from the start'
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        $ok = $false
+    }
     if ($ok -and (Get-Item -LiteralPath $tmp).Length -gt $MaxFileBytes) { $ok = $false; $code = 63 }
     if ($code -eq 63) {
         Write-SyncLog ("  -> SKIPPED: larger than MaxFileGB ({0}GB)" -f $MaxFileGB)
@@ -1033,14 +1070,22 @@ function Save-CamFile([string]$Url, [string]$LocalFile, [string]$Label, [string]
             $secs = [Math]::Max(0.001, ((Get-Date) - $fileStart).TotalSeconds)
             $bps = $size / $secs
         }
-        Write-SyncLog ("  -> Saved to {0} ({1:N0} MB at {2})" -f $LocalFile, ($size / 1MB), (Format-Rate $bps))
-        $script:CopiedBytes += $size
+        $resumed = ''
+        if ($resumeFrom -gt 0) { $resumed = ', resumed' }
+        Write-SyncLog ("  -> Saved to {0} ({1:N0} MB at {2}{3})" -f $LocalFile, ($size / 1MB), (Format-Rate $bps), $resumed)
+        $script:CopiedBytes += ($size - $resumeFrom)
         $script:Downloaded++
         Add-Seen $RemoteKey
         return 'ok'
     }
-    Write-SyncLog "  -> FAILED to download $Label"
-    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
+        $got = (Get-Item -LiteralPath $tmp).Length
+        $script:CopiedBytes += [Math]::Max(0, $got - $resumeFrom)
+        Write-SyncLog ("  -> Interrupted after {0:N0} MB; the rest copies next time" -f ($got / 1MB))
+    } else {
+        Write-SyncLog "  -> FAILED to download $Label"
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
     $script:Failed++
     return 'failed'
 }
@@ -1403,8 +1448,12 @@ try {
     Write-SyncLog "Camera detected at $CamIP - starting sync (viofo-sync v$ViofoSyncVersion)"
     $script:SyncStarted = Get-Date
 
-    # Clean up partial downloads left by an interrupted run.
+    # Partly copied clips are kept so they can be resumed. Clean up leftover
+    # header files, and partial clips untouched for 3 days (the camera has
+    # probably recorded over them by now).
+    $staleCutoff = (Get-Date).AddDays(-3)
     Get-ChildItem -LiteralPath $DestDir -Recurse -File -Filter '*.partial*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like '*.hdr' -or $_.LastWriteTime -lt $staleCutoff } |
         Remove-Item -Force -ErrorAction SilentlyContinue
 
     # Make room first so a full disk doesn't fail the downloads.
@@ -1435,7 +1484,10 @@ try {
         if ($null -eq $currentSize -and $f.ListedBytes) { $currentSize = $f.ListedBytes; $sizeApprox = $true }
         Set-SyncProgress @{ Index = $index; CurrentFile = $f.Name; Partial = "$($f.Local).partial"; CurrentSize = $currentSize; SizeApprox = $sizeApprox
                             Downloaded = $script:Downloaded; DownloadedLocked = $downloadedLocked; CopiedBytes = $script:CopiedBytes }
-        if ($f.Refetch) { Write-SyncLog "Clip changed on camera since last copy, fetching again: $($f.Name)" }
+        if ($f.Refetch) {
+            Write-SyncLog "Clip changed on camera since last copy, fetching again: $($f.Name)"
+            Remove-Item -LiteralPath "$($f.Local).partial" -Force -ErrorAction SilentlyContinue
+        }
         $result = Save-CamFile $f.Url $f.Local $f.Name $f.Key
         if ($result -eq 'ok') {
             $done++

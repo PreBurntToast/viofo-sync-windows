@@ -1097,6 +1097,9 @@ function Show-IncidentWindow([string[]]$Paths) {
 function Get-HeaderLength([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
     try { $text = [IO.File]::ReadAllText($Path) } catch { return $null }
+    # A resumed copy answers with Content-Range: bytes N-M/TOTAL.
+    $r = [regex]::Matches($text, '(?im)^\s*Content-Range:\s*bytes\s+\d+-\d+/(\d+)')
+    if ($r.Count -gt 0) { return [int64]$r[$r.Count - 1].Groups[1].Value }
     $m = [regex]::Matches($text, '(?im)^\s*Content-Length:\s*(\d+)')
     if ($m.Count -gt 0) { return [int64]$m[$m.Count - 1].Groups[1].Value }
     return $null
