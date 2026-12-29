@@ -96,6 +96,21 @@ function Format-Duration([double]$Seconds) {
     return ('{0} h {1} min' -f $h, $rest)
 }
 
+# Live numbers are padded with figure spaces (as wide as a digit) to a fixed
+# number of digits, so the text after them doesn't jump about as they change.
+$FigureSpace = [string][char]0x2007
+function Format-Fixed([string]$Text, [int]$Width) {
+    if ($Text.Length -ge $Width) { return $Text }
+    return ($FigureSpace * ($Width - $Text.Length)) + $Text
+}
+
+# Format-Duration with its first number padded to two digits (so "7 s" lines up with "17 s").
+function Format-DurationFixed([double]$Seconds) {
+    $d = Format-Duration $Seconds
+    if ($d -match '^(\d+)(.*)$') { return (Format-Fixed $Matches[1] 2) + $Matches[2] }
+    return $d
+}
+
 function Format-When($IsoTime) {
     if (-not $IsoTime) { return 'never' }
     $t = [datetime]$IsoTime
@@ -1141,16 +1156,20 @@ function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = 
                 $view.Percent = [int][Math]::Floor(100 * (($index - 1) + $fraction) / $total)
                 $verb = 'Copying'
                 if ($fromCard) { $verb = 'Importing from the SD card:' }
-                $view.Text = ('{0} {1} of {2}{3}{4}' -f $verb, $index, $total, $Dot, $P.CurrentFile)
+                $view.Text = ('{0} {1} of {2}{3}{4}' -f $verb, (Format-Fixed ([string]$index) ([string]$total).Length), $total, $Dot, $P.CurrentFile)
                 $parts = @()
                 $about = ''
                 if ($P.PSObject.Properties['SizeApprox'] -and $P.SizeApprox) { $about = 'about ' }
-                if ($size) { $parts += ('{0:N0} of {1}{2:N0} MB ({3}%)' -f ($PartialBytes / 1MB), $about, ($size / 1MB), [int]($fraction * 100)) }
+                if ($size) {
+                    $sizeText = '{0:N0}' -f ($size / 1MB)
+                    $doneText = Format-Fixed ('{0:N0}' -f ($PartialBytes / 1MB)) $sizeText.Length
+                    $parts += ('{0} of {1}{2} MB ({3}%)' -f $doneText, $about, $sizeText, (Format-Fixed ([string][int]($fraction * 100)) 3))
+                }
                 else { $parts += ('{0:N0} MB so far' -f ($PartialBytes / 1MB)) }
                 $speed = Format-Rate $Rate
                 if ($speed) {
-                    $parts += $speed
-                    if ($size) { $parts += ('{0} left for this clip' -f (Format-Duration (($size - $PartialBytes) / $Rate))) }
+                    $parts += (Format-Fixed $speed 9)    # up to "99.9 MB/s"
+                    if ($size) { $parts += ('{0} left for this clip' -f (Format-DurationFixed (($size - $PartialBytes) / $Rate))) }
                     $after = $total - $index
                     if ($after -gt 0) {
                         # Estimate the rest from the average clip size so far.
@@ -1761,18 +1780,30 @@ function Invoke-SelfTest {
     $now = [datetime]'2026-12-28T10:30:00'
     $copying = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":3,"Total":12,"CurrentFile":"2026_1228_101500_0001F.MP4"}' | ConvertFrom-Json
     $v = Get-ProgressView $copying (87MB) $null $now (9.4MB)
+    $v.Text = $v.Text -replace $FigureSpace, ''; $v.Detail = $v.Detail -replace $FigureSpace, ''
     if (-not $v.Active -or $v.Text -notmatch '^Copying 3 of 12 . 2026_1228_101500_0001F\.MP4$' -or $v.Detail -notmatch '^87 MB so far . 9\.4 MB/s$' -or $v.Percent -ne 16) { $failures += "progress copying: $($v.Text) / $($v.Detail) / $($v.Percent)" }
     $v = Get-ProgressView $copying (87MB) $null $now
-    if ($v.Detail -ne '87 MB so far') { $failures += "progress copying without a speed yet: $($v.Detail)" }
+    if (($v.Detail -replace $FigureSpace, '') -ne '87 MB so far') { $failures += "progress copying without a speed yet: $($v.Detail)" }
     $sized = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":10,"Total":296,"CurrentFile":"2026_1228_174019_000336F.MP4","CurrentSize":218103808,"Downloaded":9,"CopiedBytes":1887436800}' | ConvertFrom-Json
     $v = Get-ProgressView $sized (165MB) $null $now (2.6MB)
+    $v.Detail = $v.Detail -replace $FigureSpace, ''
     if ($v.Detail -notmatch '^165 of 208 MB \(79%\) . 2\.6 MB/s . 17 s left for this clip . about \d+ h( \d+ min)? for all 287 still to copy$' -or $v.Percent -ne 3) { $failures += "progress with size: $($v.Detail) / $($v.Percent)" }
     $lastOne = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":5,"Total":5,"CurrentFile":"x.MP4","CurrentSize":104857600}' | ConvertFrom-Json
     $v = Get-ProgressView $lastOne (52428800) $null $now (10MB)
+    $v.Detail = $v.Detail -replace $FigureSpace, ''
     if ($v.Detail -notmatch '^50 of 100 MB \(50%\) . 10\.0 MB/s . 5 s left for this clip$') { $failures += "progress last clip: $($v.Detail)" }
     $approx = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":5,"Total":5,"CurrentFile":"x.MP4","CurrentSize":104857600,"SizeApprox":true}' | ConvertFrom-Json
     $v = Get-ProgressView $approx (52428800) $null $now (10MB)
+    $v.Detail = $v.Detail -replace $FigureSpace, ''
     if ($v.Detail -notmatch '^50 of about 100 MB \(50%\)') { $failures += "progress approximate size: $($v.Detail)" }
+    # Steady text: the part before "left for this clip" keeps the same length as the numbers change.
+    $early = Get-ProgressView $sized (9MB) $null $now (9.4MB)
+    $late = Get-ProgressView $sized (165MB) $null $now (12.6MB)
+    $cut = { param($s) $s.Substring(0, $s.IndexOf(' left')) }
+    if ((& $cut $early.Detail).Length -ne (& $cut $late.Detail).Length) { $failures += "progress text width changes: '$($early.Detail)' / '$($late.Detail)'" }
+    $s1 = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":9,"Total":296,"CurrentFile":"x.MP4"}' | ConvertFrom-Json
+    $s2 = '{"Started":"2026-12-28T10:29:00","Updated":"2026-12-28T10:29:50","Phase":"copying","Index":110,"Total":296,"CurrentFile":"x.MP4"}' | ConvertFrom-Json
+    if ((Get-ProgressView $s1 0 $null $now).Text.Length -ne (Get-ProgressView $s2 0 $null $now).Text.Length) { $failures += 'progress title width changes' }
     $hdrFile = [IO.Path]::GetTempFileName()
     [IO.File]::WriteAllText($hdrFile, "HTTP/1.1 200 OK`r`nContent-Type: video/mp4`r`ncontent-length: 218103808`r`n`r`n")
     if ((Get-HeaderLength $hdrFile) -ne 218103808) { $failures += "header length: $(Get-HeaderLength $hdrFile)" }
@@ -1843,6 +1874,7 @@ function Invoke-SelfTest {
     $now2 = [datetime]'2026-12-28T20:00:30'
     $imp = '{"Started":"2026-12-28T20:00:00","Updated":"2026-12-28T20:00:25","Phase":"copying","Source":"card","Index":3,"Total":214,"CurrentFile":"2026_1228_101500_0001F.MP4","CurrentSize":178257920,"Downloaded":2,"CopiedBytes":356515840}' | ConvertFrom-Json
     $v = Get-ProgressView $imp (89128960) $null $now2 (60MB)
+    $v.Text = $v.Text -replace $FigureSpace, ''
     if ($v.Text -notmatch '^Importing from the SD card: 3 of 214') { $failures += "import progress: $($v.Text)" }
     $impDone = '{"Started":"2026-12-28T20:00:00","Updated":"2026-12-28T20:00:25","Phase":"done","Source":"card","Downloaded":214,"DownloadedLocked":2,"Backlog":0,"CopiedBytes":38762565632,"AvgBytesPerSec":62914560}' | ConvertFrom-Json
     $v = Get-ProgressView $impDone 0 $null $now2

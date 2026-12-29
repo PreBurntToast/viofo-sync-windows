@@ -15,6 +15,11 @@ All notable changes to this project are listed here. Versions follow
   on the PC before. Never changes or deletes anything on the card. Clips it
   copies aren't downloaded again over Wi-Fi.
 
+### Changed
+
+- The live progress line keeps its numbers at a fixed width, so the text no
+  longer jumps about as the percentage, speed and time left change.
+
 ### Fixed
 
 - Moving footage into date folders (Settings) could say "another sync is
