@@ -3,6 +3,20 @@
 All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+- Settings: the update-check option's text was cut off. It's now a short
+  checkbox with a note underneath.
+- Save as incident: the clip list shows each clip's name and folder
+  (e.g. `2026-12-28\Driving`) instead of long full paths; the full path
+  shows on hover. The window is taller, so the password fields aren't
+  hidden.
+- Windows started from the project folder (as in the tests) now find the
+  logo under `assets\`.
+- The self-test's window pictures are captured from the screen, so the
+  Check setup window's text shows too.
+
 ## 1.4.0 (2026-12-28)
 
 ### Added

@@ -39,6 +39,7 @@ $ConfigFile = Join-Path $env:APPDATA 'viofo-sync\config.psd1'
 $LogFile    = Join-Path $env:LOCALAPPDATA 'viofo-sync\sync.log'
 $ProgressFile = Join-Path $env:LOCALAPPDATA 'viofo-sync\progress.json'
 $IconFile   = Join-Path $PSScriptRoot 'logo.ico'
+if (-not (Test-Path -LiteralPath $IconFile)) { $IconFile = Join-Path $PSScriptRoot 'assets\logo.ico' }   # running from the project folder
 $PsExe      = Join-Path $PSHOME 'powershell.exe'
 if (-not (Test-Path -LiteralPath $PsExe)) { $PsExe = (Get-Process -Id $PID).Path }
 
@@ -218,15 +219,25 @@ function Add-CardRow($Card, $Control) {
 function Save-FormImage($Form, [string]$Path, [scriptblock]$BeforeDraw = $null) {
     try {
         $Form.StartPosition = 'Manual'
-        $Form.Location = New-Object System.Drawing.Point(-4000, -4000)
+        $Form.Location = New-Object System.Drawing.Point(0, 0)
         $Form.ShowInTaskbar = $false
+        $Form.TopMost = $true
         $Form.Show()
+        $Form.Activate()
         [System.Windows.Forms.Application]::DoEvents()
         if ($BeforeDraw) { & $BeforeDraw }
         $Form.PerformLayout()
-        [System.Windows.Forms.Application]::DoEvents()
+        $Form.Refresh()
+        for ($i = 0; $i -lt 5; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
         $bmp = New-Object System.Drawing.Bitmap($Form.Width, $Form.Height)
-        $Form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $Form.Width, $Form.Height)))
+        try {
+            # A screen capture shows every control (DrawToBitmap leaves rich text boxes blank).
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($Form.Location, [System.Drawing.Point]::Empty, $Form.Size)
+            $g.Dispose()
+        } catch {
+            $Form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $Form.Width, $Form.Height)))
+        }
         $bmp.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
         $bmp.Dispose()
         $Form.Hide()
@@ -581,12 +592,18 @@ function Show-SettingsWindow($Owner = $null, $ConfigOverride = $null, [string]$S
     & $addRow 'Notifications' $noteFlow
 
     # Updates
+    $updFlow = & $newFlow
+    $updFlow.FlowDirection = 'TopDown'
+    $updFlow.WrapContents = $false
     $updates = New-Object System.Windows.Forms.CheckBox
-    $updates.Text = "Check once a week for a new version (reads this project's GitHub releases; never downloads or installs anything itself)"
+    $updates.Text = 'Check once a week for a new version'
     $updates.AutoSize = $true
-    $updates.MaximumSize = New-Object System.Drawing.Size(420, 0)
     $updates.Checked = [bool](& $get 'CheckForUpdates' $false)
-    & $addRow 'Updates' $updates
+    $updNote = & $newNote "Reads this project's GitHub releases page. Never downloads or installs anything itself."
+    $updNote.MaximumSize = New-Object System.Drawing.Size(400, 0)
+    $updNote.Margin = New-Object System.Windows.Forms.Padding(18, 0, 0, 4)
+    $updFlow.Controls.AddRange(@($updates, $updNote))
+    & $addRow 'Updates' $updFlow
 
     $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
     $buttons.Dock = 'Bottom'
@@ -869,7 +886,7 @@ function Show-IncidentWindow([string[]]$Paths) {
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'VIOFO Sync - Save as incident'
     $form.BackColor = $Surface
-    $form.Size = New-Object System.Drawing.Size(620, 640)
+    $form.Size = New-Object System.Drawing.Size(620, 720)
     $form.MinimumSize = New-Object System.Drawing.Size(560, 560)
     $form.StartPosition = 'CenterScreen'
     $form.Font = $FontMain
@@ -912,10 +929,16 @@ function Show-IncidentWindow([string[]]$Paths) {
     $panel.Controls.AddRange(@($other, $near))
 
     $panel.Controls.Add((& $mk 'Clips to save' $FontBold))
-    $list = New-Object System.Windows.Forms.ListBox
+    # Clip name and its folder (e.g. 2026-12-28\Driving); the full path shows on hover.
+    $list = New-Object System.Windows.Forms.ListView
+    $list.View = 'Details'
+    $list.FullRowSelect = $true
+    $list.HeaderStyle = 'Nonclickable'
+    $list.ShowItemToolTips = $true
     $list.Width = 540
-    $list.Height = 130
-    $list.HorizontalScrollbar = $true
+    $list.Height = 140
+    [void]$list.Columns.Add('Clip', 300)
+    [void]$list.Columns.Add('Folder', 215)
     $panel.Controls.Add($list)
     $summary = & $mk '' $null
     $summary.ForeColor = $Gray
@@ -966,7 +989,11 @@ function Show-IncidentWindow([string[]]$Paths) {
         $list.Items.Clear()
         $bytes = 0
         foreach ($f in $state.Files) {
-            [void]$list.Items.Add($f)
+            $item = New-Object System.Windows.Forms.ListViewItem((Split-Path -Leaf $f))
+            $dir = Split-Path -Parent $f
+            [void]$item.SubItems.Add((Join-Path (Split-Path -Leaf (Split-Path -Parent $dir)) (Split-Path -Leaf $dir)))
+            $item.ToolTipText = $f
+            [void]$list.Items.Add($item)
             try { $bytes += (Get-Item -LiteralPath $f).Length } catch { }
         }
         $summary.Text = ('{0} file(s), {1}' -f $state.Files.Count, (Format-Size $bytes))
