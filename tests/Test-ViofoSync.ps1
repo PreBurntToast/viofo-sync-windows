@@ -532,6 +532,88 @@ try {
     (Get-Item -LiteralPath $oldPart).LastWriteTime = (Get-Date).AddDays(-4)
     $r = Invoke-Sync $cfg9
     Assert (-not (Test-Path -LiteralPath $oldPart)) 'a partial file untouched for 3+ days is removed'
+    Write-Host "`nSD card import"
+    if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; $server = $null }
+    $card = Join-Path $work 'sdcard'
+    $dest10 = Join-Path $work 'footage10'
+    New-Item -ItemType Directory -Force -Path $dest10 | Out-Null
+    $tc = (Get-Date).AddHours(-5)
+    $cLock = $tc.ToString('yyyy_MMdd_HHmmss') + '_C001F.MP4'
+    $cDrive = $tc.AddMinutes(1).ToString('yyyy_MMdd_HHmmss') + '_C002F.MP4'
+    $cRear = $tc.AddMinutes(1).ToString('yyyy_MMdd_HHmmss') + '_C003R.MP4'
+    $cPark = $tc.AddMinutes(2).ToString('yyyy_MMdd_HHmmss') + '_C004P.MP4'
+    $cPhoto = $tc.AddMinutes(3).ToString('yyyy_MMdd_HHmmss') + '_C005F.JPG'
+    $cOld = (Get-Date).AddDays(-40).ToString('yyyy_MMdd_HHmmss') + '_C006F.MP4'
+    $cardFiles = @("Movie/RO/$cLock", "Movie/$cDrive", "Movie/$cRear", "Movie/Parking/$cPark", "Photo/$cPhoto", "Movie/$cOld", 'Movie/evil.LNK')
+    foreach ($rel in $cardFiles) {
+        $full = Join-Path $card "DCIM/$rel"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+        $b = New-Object byte[] 300000; (New-Object Random).NextBytes($b)
+        [IO.File]::WriteAllBytes($full, $b)
+    }
+    $cardBefore = @(Get-ChildItem -LiteralPath $card -Recurse -File | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }) -join ';'
+    $cfg10 = Write-Config 0 "    FolderLayout = 'ByDate'`r`n    MaxAgeDays = 30`r`n    SyncScope = 'Locked'" $dest10 ($port + 10)
+
+    $r = Invoke-Sync $cfg10 -Extra @('-ImportCard', '-ImportScan', '-CardPath', $card)
+    $scan = ($r.Output.Substring($r.Output.IndexOf('{')) | ConvertFrom-Json)
+    $c0 = @($scan.Cards)[0]
+    Assert ($r.ExitCode -eq 0 -and @($scan.Cards).Count -eq 1) 'scan finds the card'
+    Assert ($c0.New -eq 5 -and $c0.NewLocked -eq 1 -and $c0.TooOld -eq 1 -and $c0.NewBytes -eq 1500000) "scan counts what would be copied ($($c0.New) new, $($c0.TooOld) too old)"
+    Assert (@(Get-ChildItem -LiteralPath $dest10 -Recurse -File).Count -eq 0) 'scan copies nothing'
+
+    $r = Invoke-Sync $cfg10 -Extra @('-ImportCard', '-CardPath', $card)
+    $day = $tc.ToString('yyyy-MM-dd')
+    Assert ($r.ExitCode -eq 0) 'import runs'
+    Assert ((Test-Path (Join-Path $dest10 "$day/Locked/$cLock")) -and (Test-Path (Join-Path $dest10 "$day/Driving/$cDrive")) -and
+            (Test-Path (Join-Path $dest10 "$day/Driving/$cRear")) -and (Test-Path (Join-Path $dest10 "$day/Parking/$cPark")) -and
+            (Test-Path (Join-Path $dest10 "$day/Photos/$cPhoto"))) 'import copies all clips (not just locked) into date folders'
+    Assert (@(Get-ChildItem -LiteralPath $dest10 -Recurse -File -Filter $cOld).Count -eq 0) 'clips older than the age limit are skipped'
+    Assert (@(Get-ChildItem -LiteralPath $dest10 -Recurse -File -Filter '*.LNK').Count -eq 0) 'non-media files on the card are ignored'
+    Assert (@(Get-ChildItem -LiteralPath $dest10 -Recurse -File -Filter '*.partial').Count -eq 0) 'no partial files left'
+    $srcB = [IO.File]::ReadAllBytes((Join-Path $card "DCIM/Movie/$cDrive")); $dstB = [IO.File]::ReadAllBytes((Join-Path $dest10 "$day/Driving/$cDrive"))
+    Assert ([Convert]::ToBase64String($srcB) -eq [Convert]::ToBase64String($dstB)) 'imported clip matches the card byte for byte'
+    $cardAfter = @(Get-ChildItem -LiteralPath $card -Recurse -File | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }) -join ';'
+    Assert ($cardBefore -eq $cardAfter) 'the card is left exactly as it was'
+    $pg = Get-Progress
+    Assert ($pg.Phase -eq 'done' -and $pg.Source -eq 'card' -and $pg.Downloaded -eq 5) 'progress reports the finished import'
+
+    $r = Invoke-Sync $cfg10 -Extra @('-ImportCard', '-CardPath', $card)
+    Assert ($r.Output -match '"Copied":\s*0') 'importing again copies nothing new'
+    $r = Invoke-Sync $cfg10
+    $pg = Get-Progress
+    Assert ($pg.Source -eq 'card' -and $pg.Phase -eq 'done') "an automatic run with no camera doesn't hide the import result"
+
+    Remove-Item -LiteralPath (Join-Path $dest10 "$day/Parking/$cPark")
+    $r = Invoke-Sync $cfg10 -Extra @('-ImportCard', '-ImportScan', '-CardPath', $card)
+    $c0 = @(($r.Output.Substring($r.Output.IndexOf('{')) | ConvertFrom-Json).Cards)[0]
+    Assert ($c0.New -eq 0 -and $c0.DeletedOnPC -eq 1) 'a clip you deleted on the PC is not imported again'
+
+    Write-Host "`nImport after a card was imported: Wi-Fi sync skips the same clips"
+    $cam11 = Join-Path $work 'camera11'
+    Copy-Item -LiteralPath (Join-Path $card 'DCIM') -Destination (Join-Path $cam11 'DCIM') -Recurse
+    Remove-Item -LiteralPath (Join-Path $cam11 'DCIM/Movie/evil.LNK')
+    $port11 = $port + 11
+    $server = Start-MockCamera $cam11 $port11
+    $cfg11 = Write-Config 0 "    FolderLayout = 'ByDate'`r`n    MaxAgeDays = 30" $dest10 $port11
+    Remove-Item -LiteralPath $reqLog -Force -ErrorAction SilentlyContinue
+    $r = Invoke-Sync $cfg11
+    $gets = @(Get-Content -LiteralPath $reqLog -ErrorAction SilentlyContinue | Where-Object { $_ -match '^GET .*\.(MP4|JPG)$' })
+    Assert ($gets.Count -eq 0) "Wi-Fi sync doesn't download what the card import already copied ($($gets.Count) downloads)"
+
+    Write-Host "`nImport while the automatic run is watching for the camera"
+    Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; $server = $null
+    $cfg12 = Write-Config 0 "    FolderLayout = 'ByDate'`r`n    MaxAgeDays = 30" $dest10 ($port + 12)
+    (Get-Content -LiteralPath $cfg12) -replace 'WatchSeconds = 0', 'WatchSeconds = 40' | Set-Content -LiteralPath $cfg12
+    $watcher = Start-Job -ScriptBlock { param($sh, $sc, $cf) & $sh -NoProfile -ExecutionPolicy Bypass -File $sc -ConfigPath $cf } -ArgumentList $shell, $script, $cfg12
+    Start-Sleep -Seconds 6
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-Sync $cfg12 -Extra @('-ImportCard', '-CardPath', $card)
+    Assert ($r.ExitCode -eq 0 -and $sw.Elapsed.TotalSeconds -lt 20) "import doesn't wait for the watcher to time out ($([int]$sw.Elapsed.TotalSeconds) s)"
+    Receive-Job $watcher -Wait -AutoRemoveJob | Out-Null
+    Assert (-not (Test-Path (Join-Path $env:LOCALAPPDATA 'viofo-sync/yield-request'))) 'the step-aside request is cleared afterwards'
+
+    $r = Invoke-Sync $cfg10 -Extra @('-ImportCard', '-CardPath', (Join-Path $work 'nocard'))
+    Assert ($r.ExitCode -eq 1 -and $r.Output -match 'No VIOFO SD card found') 'clear message when no card is found'
 }
 finally {
     if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }

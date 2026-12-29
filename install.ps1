@@ -22,7 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version    = '1.6.0'
+$Version    = '1.7.0'
 $TaskName   = 'VIOFO Sync'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\viofo-sync'
 $ConfigDir  = Join-Path $env:APPDATA 'viofo-sync'
@@ -308,6 +308,7 @@ $items = @(
     @('VIOFO Sync',           'Status',       'See whether the camera is connected, what was copied and what is waiting'),
     @('Open dashcam footage', 'OpenFootage',  'Open the folder with your copied dashcam clips'),
     @('Sync now',             'SyncNow',      'Look for the camera and copy new clips right away'),
+    @('Import from SD card',  'ImportCard',   'Copy every clip from the dashcam SD card in a card reader'),
     @('Check setup',          'Check',        'Check the camera connection, footage folder, automatic sync and sleep settings, with tips'),
     @('Settings',             'OpenSettings', 'Change the camera address, footage folder and limits'),
     @('View sync log',        'OpenLog',      'See exactly what each sync did')
@@ -318,7 +319,7 @@ foreach ($it in $items) {
 }
 New-Shortcut (Join-Path $MenuDir 'Uninstall VIOFO Sync.lnk') (Join-Path $env:SystemRoot 'System32\cmd.exe') `
     ("/c `"`"{0}`"`"" -f (Join-Path $InstallDir 'Uninstall.cmd')) 'Remove VIOFO Sync (your footage is kept)' $icon
-Write-Host "Added to the Start menu: VIOFO Sync, Open dashcam footage, Sync now, Check setup, Settings, View sync log."
+Write-Host "Added to the Start menu: VIOFO Sync, Open dashcam footage, Sync now, Import from SD card, Check setup, Settings, View sync log."
 
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'VIOFO Sync.lnk'
 if (Ask-YesNo "Also put a VIOFO Sync shortcut on the desktop?" $true) {

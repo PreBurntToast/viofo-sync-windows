@@ -21,7 +21,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Check', 'OpenFootage', 'OpenLog', 'OpenSettings', 'SyncNow', 'Incident', 'SelfTest')]
+    [ValidateSet('Status', 'Check', 'ImportCard', 'OpenFootage', 'OpenLog', 'OpenSettings', 'SyncNow', 'Incident', 'SelfTest')]
     [string]$Action = 'Status',
     [string[]]$File = @(),
     [string]$ScreenshotDir      # -Action SelfTest: also save pictures of the windows here
@@ -1109,6 +1109,7 @@ function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = 
     $thisClick = $clicked -and $started -ge $ClickTime.AddSeconds(-5)
     $view.Phase = $P.Phase
     $active = @('checking', 'listing', 'copying', 'finishing') -contains $P.Phase
+    $fromCard = $P.PSObject.Properties['Source'] -and $P.Source -eq 'card'
     # An "active" file not updated for 10 minutes belongs to a run that was cut off.
     if ($active -and ($Now - $updated).TotalMinutes -gt 10) { $active = $false }
 
@@ -1125,7 +1126,10 @@ function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = 
     if ($active) {
         $view.Visible = $true; $view.Active = $true; $view.Color = [System.Drawing.SystemColors]::ControlText
         switch ($P.Phase) {
-            'checking'  { $view.Percent = -1; $view.Text = 'Looking for the camera...' }
+            'checking'  {
+                $view.Percent = -1
+                if ($fromCard) { $view.Text = 'Reading the SD card...' } else { $view.Text = 'Looking for the camera...' }
+            }
             'listing'   { $view.Percent = -1; $view.Text = 'Camera found - reading its list of clips...' }
             'copying'   {
                 $total = [Math]::Max(1, [int]$P.Total)
@@ -1135,7 +1139,9 @@ function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = 
                 $fraction = 0.0
                 if ($size) { $fraction = [Math]::Min(1.0, $PartialBytes / $size) }
                 $view.Percent = [int][Math]::Floor(100 * (($index - 1) + $fraction) / $total)
-                $view.Text = ('Copying {0} of {1}{2}{3}' -f $index, $total, $Dot, $P.CurrentFile)
+                $verb = 'Copying'
+                if ($fromCard) { $verb = 'Importing from the SD card:' }
+                $view.Text = ('{0} {1} of {2}{3}{4}' -f $verb, $index, $total, $Dot, $P.CurrentFile)
                 $parts = @()
                 $about = ''
                 if ($P.PSObject.Properties['SizeApprox'] -and $P.SizeApprox) { $about = 'about ' }
@@ -1170,8 +1176,19 @@ function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = 
             $view.Visible = $true; $view.Percent = 100; $view.Color = $Green
             $locked = ''
             if ($P.DownloadedLocked -gt 0) { $locked = " ($($P.DownloadedLocked) locked)" }
+            if ($fromCard -and $P.PSObject.Properties['CardMissing'] -and $P.CardMissing) {
+                $view.Color = $Orange
+                $view.Text = 'No dashcam SD card found. Put the card in a card reader and try again.'
+                return $view
+            }
             if ($P.Downloaded -eq 0 -and $P.Backlog -eq 0) {
                 $view.Text = ('Finished {0}: nothing new to copy - everything is already on this PC.' -f (Format-When $P.Updated))
+            } elseif ($fromCard) {
+                $avg = ''
+                if ($P.PSObject.Properties['AvgBytesPerSec'] -and (Format-Rate $P.AvgBytesPerSec)) {
+                    $avg = (' ({0:N0} MB at {1} average)' -f ($P.CopiedBytes / 1MB), (Format-Rate $P.AvgBytesPerSec))
+                }
+                $view.Text = ('Finished {0}: imported {1} clip(s){2}{3} from the SD card. You can remove the card.' -f (Format-When $P.Updated), $P.Downloaded, $locked, $avg)
             } else {
                 $avg = ''
                 if ($P.PSObject.Properties['AvgBytesPerSec'] -and (Format-Rate $P.AvgBytesPerSec)) {
@@ -1184,7 +1201,12 @@ function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = 
                 $why = ''
                 if ($P.CameraLost) { $why = ' The camera went offline;' }
                 if ($P.StoppedLowSpace) { $why = ' The drive is almost full;' }
-                $view.Text += ('{0} {1} clip(s) are still waiting and copy on the next trips.' -f $why, $P.Backlog)
+                if ($fromCard) {
+                    if ($P.PSObject.Properties['CardLost'] -and $P.CardLost) { $why = ' The card was removed;' }
+                    $view.Text += ('{0} {1} clip(s) were not copied. Import again to finish.' -f $why, $P.Backlog)
+                } else {
+                    $view.Text += ('{0} {1} clip(s) are still waiting and copy on the next trips.' -f $why, $P.Backlog)
+                }
             }
         }
         'offline' {
@@ -1205,7 +1227,68 @@ function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = 
 # Status window
 # ---------------------------------------------------------------------------
 
-function Show-StatusWindow {
+# ---------------------------------------------------------------------------
+# SD card import
+# ---------------------------------------------------------------------------
+
+# The question asked before an import, from the engine's scan of one card.
+function Get-ImportPrompt($Card) {
+    $where = $Card.Path
+    if ($Card.Label) { $where = "$($Card.Path) ($($Card.Label))" }
+    if ($Card.New -eq 0) {
+        $text = "Found the dashcam card on $where.`n`nEverything on it is already on this PC"
+        if ($Card.TooOld -gt 0) { $text += (", apart from {0} clip(s) older than your {1}-day limit" -f $Card.TooOld, $Card.MaxAgeDays) }
+        return [pscustomobject]@{ Text = $text + '.'; Ask = $false }
+    }
+    $lines = @("Found the dashcam card on $where.", '')
+    $locked = ''
+    if ($Card.NewLocked -gt 0) { $locked = " ($($Card.NewLocked) locked)" }
+    $lines += ('New to copy: {0} clip(s){1}, {2}' -f $Card.New, $locked, (Format-Size $Card.NewBytes))
+    if ($Card.OnPC -gt 0) { $lines += ('Already on this PC: {0}' -f $Card.OnPC) }
+    if ($Card.TooOld -gt 0) { $lines += ('Older than your {0}-day limit (skipped): {1}' -f $Card.MaxAgeDays, $Card.TooOld) }
+    if ($Card.DeletedOnPC -gt 0) { $lines += ('Deleted on this PC before (skipped): {0}' -f $Card.DeletedOnPC) }
+    if ($Card.MaxFolderGB -gt 0 -and $Card.NewBytes -gt ($Card.MaxFolderGB * 1GB)) {
+        $lines += ''
+        $lines += ('That is more than your {0} GB size limit, so the oldest clips will be deleted again afterwards.' -f $Card.MaxFolderGB)
+    }
+    if ($null -ne $Card.FreeBytes -and $Card.NewBytes -gt $Card.FreeBytes) {
+        $lines += ''
+        $lines += ('Only {0} is free on the footage drive, so not everything will fit.' -f (Format-Size $Card.FreeBytes))
+    }
+    $lines += ''
+    $lines += 'Copy them now? Nothing on the card is changed or deleted. Keep the card in until it says it has finished.'
+    return [pscustomobject]@{ Text = ($lines -join "`n"); Ask = $true }
+}
+
+# Scans for a card, asks, then starts the import in the background.
+# $OnStarted runs once the import has been started.
+function Start-CardImport([scriptblock]$OnStarted) {
+    # Kept at script level: the scan finishes after this function has returned.
+    $script:ImportOnStarted = $OnStarted
+    Start-Engine @('-ImportCard', '-ImportScan') {
+        param($text)
+        $scan = ConvertFrom-EngineJson $text
+        if ($null -eq $scan -or -not $scan.PSObject.Properties['Cards']) {
+            Show-Message "Couldn't look for the SD card.`n`n$text" 'Warning'
+            return
+        }
+        $cards = @($scan.Cards)
+        if ($cards.Count -eq 0) {
+            Show-Message ("No dashcam SD card found.`n`nTake the card out of the camera (with the camera off), put it in a card reader on this PC, wait for it to appear in File Explorer, then try again.") 'Information'
+            return
+        }
+        $prompt = Get-ImportPrompt $cards[0]
+        if (-not $prompt.Ask) { Show-Message $prompt.Text 'Information'; return }
+        $answer = [System.Windows.Forms.MessageBox]::Show($prompt.Text, 'VIOFO Sync - Import from SD card', 'YesNo', 'Question')
+        if ($answer -ne 'Yes') { return }
+        $cardArg = ([string]$cards[0].Path).TrimEnd('\')
+        $argLine = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -ImportCard -CardPath "{1}"' -f $Engine, $cardArg
+        Start-Process -FilePath $PsExe -ArgumentList $argLine -WindowStyle Hidden
+        if ($script:ImportOnStarted) { & $script:ImportOnStarted }
+    }
+}
+
+function Show-StatusWindow([switch]$StartImport) {
     if (-not $script:SelfTest -and -not (Get-Config)) {
         Show-Message 'VIOFO Sync is not set up yet. Run Install first.' 'Warning'
         return
@@ -1559,11 +1642,24 @@ function Show-StatusWindow {
         }
     }
 
+    $startImport = {
+        $importButton.Enabled = $false
+        Start-CardImport {
+            $ui.Click = Get-Date
+            & $showProgress
+        }
+        # The scan takes a few seconds; let the button be used again after that.
+        $reenable = New-Object System.Windows.Forms.Timer
+        $reenable.Interval = 5000
+        $reenable.Add_Tick({ param($tmr, $e) $tmr.Stop(); $importButton.Enabled = $true; $tmr.Dispose() })
+        $reenable.Start()
+    }
     $syncButton = New-Button 'Sync now' {
         $ui.Click = Get-Date
         [void](Start-SyncNow)
         & $showProgress
     } -Primary
+    $importButton   = New-Button 'Import SD card' { & $startImport }
     $openButton     = New-Button 'Open footage' { Invoke-OpenFootage }
     $checkButton    = New-Button 'Check setup' { Show-CheckWindow $form }
     $settingsButton = New-Button 'Settings' { Show-SettingsWindow $form; & $refresh }
@@ -1577,7 +1673,7 @@ function Show-StatusWindow {
         Start-Process $url
     }
     $updateButton.Visible = $false
-    $buttons.Controls.AddRange(@($syncButton, $openButton, $checkButton, $settingsButton, $logButton, $updateButton))
+    $buttons.Controls.AddRange(@($syncButton, $importButton, $openButton, $checkButton, $settingsButton, $logButton, $updateButton))
 
     $form.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'F5') { & $refresh } })
     $form.Add_Resize({ & $relayout })
@@ -1619,7 +1715,10 @@ function Show-StatusWindow {
     $auto = New-Object System.Windows.Forms.Timer
     $auto.Interval = 30000
     $auto.Add_Tick({ if (-not $ui.WasActive) { & $refresh } })
-    $form.Add_Shown({ & $relayout; & $refresh; & $showProgress; $poll.Start(); $auto.Start() })
+    $form.Add_Shown({
+        & $relayout; & $refresh; & $showProgress; $poll.Start(); $auto.Start()
+        if ($StartImport) { & $startImport }
+    })
     $form.Add_FormClosed({ $poll.Stop(); $poll.Dispose(); $auto.Stop(); $auto.Dispose(); $anim.Stop(); $anim.Dispose() })
     [void]$form.ShowDialog()
 }
@@ -1650,7 +1749,7 @@ function Invoke-SelfTest {
     if ($st['Subtitle'] -notmatch 'Camera not connected') { $failures += "subtitle: $($st['Subtitle'])" }
     if ($st['FootNote'] -notmatch 'close this window') { $failures += "footnote: $($st['FootNote'])" }
     if ($st['SmallWindowButtons'] -ne 'visible') { $failures += 'buttons hidden in a small window' }
-    if (($st['Buttons'] -join ',') -ne 'Sync now,Open footage,Check setup,Settings,View log,Get update') { $failures += "buttons: $($st['Buttons'] -join ',')" }
+    if (($st['Buttons'] -join ',') -ne 'Sync now,Import SD card,Open footage,Check setup,Settings,View log,Get update') { $failures += "buttons: $($st['Buttons'] -join ',')" }
     if ($st['Last sync'] -notmatch 'copied 6 clip\(s\) \(1 locked\) at 9\.4 MB/s average') { $failures += "last sync: $($st['Last sync'])" }
     if ($st['Waiting on camera'] -notmatch '^14 clip') { $failures += "waiting: $($st['Waiting on camera'])" }
     if ($st['Footage'] -notmatch '42 clips, 20\.0 GB of 500 GB limit \(3 locked\)') { $failures += "footage: $($st['Footage'])" }
@@ -1732,6 +1831,26 @@ function Invoke-SelfTest {
     if (@($iw.Files).Count -ne 6 -or @($iw.FilesPlain).Count -ne 1 -or $iw.Name -ne '2026-12-28 1015 incident') { $failures += "incident window: $(@($iw.Files).Count)/$(@($iw.FilesPlain).Count)/$($iw.Name)" }
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 
+    # SD card import: the question asked, and the progress wording.
+    $card = [pscustomobject]@{ Path = 'E:\'; Label = 'VIOFO'; Files = 300; New = 214; NewLocked = 2; NewBytes = 38762565632; OnPC = 21
+                               DeletedOnPC = 3; TooOld = 60; TooBig = 0; FreeBytes = 236868689920; MaxFolderGB = 100; MaxAgeDays = 30 }
+    $ip = Get-ImportPrompt $card
+    if (-not $ip.Ask -or $ip.Text -notmatch 'E:\\ \(VIOFO\)' -or $ip.Text -notmatch 'New to copy: 214 clip\(s\) \(2 locked\), 36\.1 GB' -or
+        $ip.Text -notmatch 'Already on this PC: 21' -or $ip.Text -notmatch '30-day limit \(skipped\): 60' -or $ip.Text -notmatch 'Nothing on the card is changed') { $failures += "import prompt: $($ip.Text)" }
+    $card.New = 0
+    $ip = Get-ImportPrompt $card
+    if ($ip.Ask -or $ip.Text -notmatch 'already on this PC') { $failures += "import prompt (nothing new): $($ip.Text)" }
+    $now2 = [datetime]'2026-12-28T20:00:30'
+    $imp = '{"Started":"2026-12-28T20:00:00","Updated":"2026-12-28T20:00:25","Phase":"copying","Source":"card","Index":3,"Total":214,"CurrentFile":"2026_1228_101500_0001F.MP4","CurrentSize":178257920,"Downloaded":2,"CopiedBytes":356515840}' | ConvertFrom-Json
+    $v = Get-ProgressView $imp (89128960) $null $now2 (60MB)
+    if ($v.Text -notmatch '^Importing from the SD card: 3 of 214') { $failures += "import progress: $($v.Text)" }
+    $impDone = '{"Started":"2026-12-28T20:00:00","Updated":"2026-12-28T20:00:25","Phase":"done","Source":"card","Downloaded":214,"DownloadedLocked":2,"Backlog":0,"CopiedBytes":38762565632,"AvgBytesPerSec":62914560}' | ConvertFrom-Json
+    $v = Get-ProgressView $impDone 0 $null $now2
+    if ($v.Text -notmatch 'imported 214 clip\(s\) \(2 locked\).* from the SD card\. You can remove the card\.') { $failures += "import done: $($v.Text)" }
+    $impLost = '{"Started":"2026-12-28T20:00:00","Updated":"2026-12-28T20:00:25","Phase":"done","Source":"card","Downloaded":10,"Backlog":204,"CardLost":true,"CopiedBytes":1,"AvgBytesPerSec":0}' | ConvertFrom-Json
+    $v = Get-ProgressView $impLost 0 $null $now2
+    if ($v.Text -notmatch 'The card was removed; 204 clip\(s\) were not copied') { $failures += "import card removed: $($v.Text)" }
+
     $ck = Show-CheckWindow
     if ($ck -notmatch '1 thing\(s\) need attention') { $failures += 'check: summary missing' }
     if ($ck -notmatch 'Camera: No answer' -or $ck -notmatch 'Is Station Mode on\?') { $failures += 'check: camera line or hints missing' }
@@ -1749,6 +1868,7 @@ try {
     switch ($Action) {
         'Status'       { Show-StatusWindow }
         'Check'        { Show-CheckWindow }
+        'ImportCard'   { Show-StatusWindow -StartImport }
         'OpenFootage'  { Invoke-OpenFootage }
         'OpenLog'      { Invoke-OpenLog }
         'OpenSettings' { Show-SettingsWindow }

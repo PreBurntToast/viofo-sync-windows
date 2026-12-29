@@ -3,6 +3,25 @@
 All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.7.0 (2026-12-28)
+
+### Added
+
+- **Import from SD card** (Start menu, and a button in the status window;
+  `-ImportCard` on the command line). Finds the dashcam's SD card in a card
+  reader, shows what it will copy, then copies every clip and photo into the
+  same folders as Wi-Fi syncing, with progress in the status window. Skips
+  clips already on the PC, clips older than the age limit, and clips deleted
+  on the PC before. Never changes or deletes anything on the card. Clips it
+  copies aren't downloaded again over Wi-Fi.
+
+### Fixed
+
+- Moving footage into date folders (Settings) could say "another sync is
+  already running" in 1.6.0, because the automatic run now spends most of
+  each minute watching for the camera. Tasks you start yourself now ask the
+  automatic run to step aside and wait for it.
+
 ## 1.6.0 (2026-12-28)
 
 ### Added

@@ -25,6 +25,14 @@
     Run a connection and setup check and print a plain-English checklist.
     -CheckJson prints the same as JSON (used by the Check setup window).
 
+.PARAMETER ImportCard
+    Copy clips from the camera's SD card in a card reader into the footage
+    folder, in the same folder layout as Wi-Fi syncing. Copies every clip and
+    photo (not just locked ones) newer than MaxAgeDays, skipping what is
+    already on the PC. Never changes or deletes anything on the card.
+    -CardPath picks the card (default: find it). -ImportScan only reports what
+    would be copied, as JSON.
+
 .PARAMETER FindCamera
     Search this PC's local networks (and the configured camera's network) for
     a VIOFO camera and print what was found as JSON. Works before setup.
@@ -51,12 +59,15 @@ param(
     [switch]$CheckJson,
     [switch]$FindCamera,
     [switch]$Reorganize,
+    [switch]$ImportCard,        # copy clips from a VIOFO SD card in a card reader
+    [switch]$ImportScan,        # with -ImportCard: only report what would be copied (JSON)
+    [string]$CardPath,          # with -ImportCard: the card's drive or folder (default: find it)
     [string[]]$ScanPrefix,      # -FindCamera: extra /24 networks to scan, e.g. 192.168.10
     [int]$ScanPort = 0,         # -FindCamera: port to try (default: CamPort or 80)
     [string]$ConfigPath
 )
 
-$ViofoSyncVersion = '1.6.0'
+$ViofoSyncVersion = '1.7.0'
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -458,6 +469,7 @@ function Wait-ForCamera([int]$Seconds) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
         $started = Get-Date
+        if (Test-YieldRequested) { return $false }
         if ((Test-CameraPort) -and (Test-CameraOnline)) { return $true }
         Set-SyncProgress @{ Phase = 'offline' }   # keeps "Sync now" answers current
         $pause = 3 - ((Get-Date) - $started).TotalSeconds
@@ -762,6 +774,7 @@ if ($Status) {
 }
 
 # Live progress for the status window: a small file rewritten at each step.
+$script:QuietProgress = $false
 $script:Progress = [ordered]@{
     Started = (Get-Date).ToString('o'); Updated = $null; Phase = 'checking'
     Index = 0; Total = 0; CurrentFile = $null; Partial = $null
@@ -770,6 +783,8 @@ $script:Progress = [ordered]@{
 }
 function Set-SyncProgress([hashtable]$Changes) {
     foreach ($k in $Changes.Keys) { $script:Progress[$k] = $Changes[$k] }
+    # Don't cover up a card import's result with "camera not found".
+    if ($script:QuietProgress -and @('checking', 'offline') -contains $script:Progress['Phase']) { return }
     $script:Progress['Updated'] = (Get-Date).ToString('o')
     try {
         $tmp = "$ProgressFile.tmp"
@@ -785,7 +800,34 @@ function Set-SyncProgress([hashtable]$Changes) {
 $mutexName = 'viofo-sync-' + [Environment]::UserName
 $mutex = New-Object System.Threading.Mutex -ArgumentList $false, $mutexName
 $haveLock = $false
-try { $haveLock = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $haveLock = $true }
+# Things you start yourself (an SD card import, moving footage into date
+# folders) ask the automatic run to step aside: it stops watching for the
+# camera, or stops after its current clip, and they wait for it (up to 2
+# minutes). A card scan only reads, so it needs no lock.
+$YieldFile = Join-Path $StateDir 'yield-request'
+function Test-YieldRequested {
+    if (-not (Test-Path -LiteralPath $YieldFile)) { return $false }
+    return ((Get-Date) - (Get-Item -LiteralPath $YieldFile).LastWriteTime).TotalMinutes -lt 10
+}
+$userTask = $Reorganize -or ($ImportCard -and -not $ImportScan)
+if ($ImportScan) {
+    $haveLock = $true
+} else {
+    $lockWait = 0
+    if ($userTask) {
+        Set-Content -LiteralPath $YieldFile -Value (Get-Date -Format o)
+        $lockWait = 120000
+    } elseif (Test-YieldRequested) {
+        Write-Host 'Another task asked to run first; skipping this sync.'
+        exit 0
+    }
+    try { $haveLock = $mutex.WaitOne($lockWait) } catch [System.Threading.AbandonedMutexException] { $haveLock = $true }
+}
+if (-not $haveLock -and $userTask) {
+    Remove-Item -LiteralPath $YieldFile -Force -ErrorAction SilentlyContinue
+    [pscustomobject]@{ Error = 'A sync is still copying from the camera. Try again in a few minutes.' } | ConvertTo-Json
+    exit 2
+}
 if (-not $haveLock) {
     Write-Host "Another sync is already running."
     exit 0
@@ -1293,6 +1335,193 @@ function Invoke-Reorganize {
     return [pscustomobject]@{ Moved = $moved; Skipped = $skipped }
 }
 
+# ---------------------------------------------------------------------------
+# SD card import
+# ---------------------------------------------------------------------------
+
+# Drives (or the folder given with -CardPath) that look like a VIOFO card:
+# a DCIM folder with Movie or Photo inside.
+function Find-SdCards {
+    $roots = @()
+    if ($CardPath) {
+        $p = $CardPath.Trim().Trim('"')
+        if ($p -match '^[A-Za-z]:$') { $p += '\' }
+        $roots = @($p)
+    } else {
+        foreach ($d in [IO.DriveInfo]::GetDrives()) {
+            try { if (-not $d.IsReady) { continue } } catch { continue }
+            if ($d.DriveType -eq [IO.DriveType]::Network -or $d.DriveType -eq [IO.DriveType]::CDRom) { continue }
+            $roots += $d.RootDirectory.FullName
+        }
+    }
+    $found = @()
+    foreach ($r in $roots) {
+        $dcim = Join-Path $r 'DCIM'
+        if ((Test-Path -LiteralPath (Join-Path $dcim 'Movie')) -or (Test-Path -LiteralPath (Join-Path $dcim 'Photo'))) {
+            $label = ''
+            try { $label = ([IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($r)))).VolumeLabel } catch { }
+            $found += [pscustomobject]@{ Path = [IO.Path]::GetFullPath($r); Label = $label }
+        }
+    }
+    return $found
+}
+
+# Everything on the card that would be imported, in the same shape as the
+# camera's file list (so priorities, folders and "already copied" all match).
+function Get-CardFiles([string]$Dir, [string]$RemotePath, [string]$LocalPath, [int]$Depth = 0) {
+    if ($Depth -gt 6) { return }
+    $items = @()
+    try { $items = @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction Stop) } catch { Write-SyncLog "WARNING: Can't read $Dir on the card"; return }
+    foreach ($it in $items) {
+        if ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if ($it.Attributes -band [IO.FileAttributes]::Hidden -or $it.Attributes -band [IO.FileAttributes]::System) { continue }
+        $item = $it.Name
+        if ($ReservedNames -contains ($item.Split('.')[0].Trim().ToUpperInvariant()) -or
+            $item.StartsWith('.') -or $item.EndsWith('.') -or $item.EndsWith(' ') -or
+            $item.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) { continue }
+        $target = Join-Path $LocalPath $item
+        if (-not (Test-SafePath $target)) { continue }
+        if ($it.PSIsContainer) {
+            Get-CardFiles $it.FullName "$RemotePath/$item" $target ($Depth + 1)
+            continue
+        }
+        if ($AllowedDownload -notcontains $it.Extension.ToUpperInvariant()) { continue }
+        $group = Get-ClipGroup @($RemotePath -split '/') $item
+        if ($FolderLayout -eq 'ByDate') {
+            $target = Get-DateTarget $item $group $it.LastWriteTime
+            if (-not (Test-SafePath $target)) { continue }
+        }
+        $time = Get-NameTime $item
+        if ($null -eq $time) { $time = $it.LastWriteTime }
+        [pscustomobject]@{ Name = $item; Source = $it.FullName; Bytes = $it.Length; SourceTime = $it.LastWriteTime
+                           Local = $target; Key = "$RemotePath/$item"; Group = $group; Time = $time }
+    }
+}
+
+# Sorts the card's files into: to copy, already on the PC, deleted on the PC
+# earlier (left alone, like Wi-Fi sync), and too old for MaxAgeDays.
+function Get-CardPlan([string]$Root) {
+    $files = @(Get-CardFiles (Join-Path $Root 'DCIM') '/DCIM' $DestDir)
+    $cutoff = $null
+    if ($MaxAgeDays -gt 0) { $cutoff = (Get-Date).AddDays(-$MaxAgeDays) }
+    $plan = [pscustomobject]@{ Root = $Root; ToCopy = @(); OnPC = 0; DeletedOnPC = 0; TooOld = 0; TooBig = 0; Total = $files.Count }
+    $copy = New-Object System.Collections.Generic.List[object]
+    foreach ($f in $files) {
+        if ($null -ne $cutoff -and $f.Group -ne 0 -and $f.Time -lt $cutoff) { $plan.TooOld++; continue }
+        if ($f.Bytes -gt $MaxFileBytes) { $plan.TooBig++; continue }
+        if (Test-Path -LiteralPath $f.Local) {
+            if ((Get-Item -LiteralPath $f.Local).Length -ge $f.Bytes) { $plan.OnPC++; continue }
+        } elseif ($script:Seen.Contains($f.Key)) {
+            $plan.DeletedOnPC++; continue
+        }
+        $copy.Add($f)
+    }
+    $plan.ToCopy = @($copy | Sort-Object @{ Expression = { $_.Group } }, @{ Expression = { $_.Time }; Descending = $true })
+    return $plan
+}
+
+function Get-CardScan {
+    $cards = @(Find-SdCards)
+    $out = @()
+    foreach ($c in $cards) {
+        $plan = Get-CardPlan $c.Path
+        $newBytes = [int64]0
+        foreach ($f in @($plan.ToCopy)) { $newBytes += $f.Bytes }
+        $out += [pscustomobject]@{
+            Path = $c.Path; Label = $c.Label; Files = $plan.Total
+            New = @($plan.ToCopy).Count; NewBytes = $newBytes
+            NewLocked = @($plan.ToCopy | Where-Object { $_.Group -eq 0 }).Count
+            OnPC = $plan.OnPC; DeletedOnPC = $plan.DeletedOnPC; TooOld = $plan.TooOld; TooBig = $plan.TooBig
+            FreeBytes = Get-FreeBytes $DestRoot; MaxFolderGB = $MaxFolderGB; MaxAgeDays = $MaxAgeDays
+        }
+    }
+    return [pscustomobject]@{ Cards = $out; DestDir = $DestDir; StorageAvailable = [bool](Test-Path -LiteralPath $DestRoot) }
+}
+
+# Copies one file from the card through a .partial file. Returns $true on success.
+function Copy-CardFile($F) {
+    $tmp = "$($F.Local).partial"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $F.Local) | Out-Null
+    $in = $null; $out = $null
+    try {
+        $in = [IO.File]::Open($F.Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $out = [IO.File]::Open($tmp, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        $in.CopyTo($out, 4MB)
+        $out.Close(); $out = $null
+        $in.Close(); $in = $null
+        if ((Get-Item -LiteralPath $tmp).Length -ne $F.Bytes) { throw 'size does not match the card' }
+        (Get-Item -LiteralPath $tmp).LastWriteTime = $F.SourceTime
+        Move-Item -LiteralPath $tmp -Destination $F.Local -Force
+        return $true
+    } catch {
+        Write-SyncLog ("  -> FAILED: {0}" -f $_.Exception.Message)
+        if ($out) { $out.Dispose() }
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        return $false
+    } finally {
+        if ($in) { $in.Dispose() }
+    }
+}
+
+function Invoke-CardImport {
+    $script:Progress['Source'] = 'card'
+    Set-SyncProgress @{ Phase = 'checking' }
+    if (-not (Test-Path -LiteralPath $DestRoot)) {
+        Set-SyncProgress @{ Phase = 'storage-missing' }
+        return [pscustomobject]@{ Error = "The footage drive ($DestRoot) isn't available." }
+    }
+    $cards = @(Find-SdCards)
+    if ($cards.Count -eq 0) {
+        Set-SyncProgress @{ Phase = 'done'; Downloaded = 0; Backlog = 0; CardMissing = $true }
+        return [pscustomobject]@{ Error = 'No VIOFO SD card found (looking for a drive with DCIM\Movie or DCIM\Photo).' }
+    }
+    $card = $cards[0]
+    New-Item -ItemType Directory -Force -Path $DestDir | Out-Null
+    $plan = Get-CardPlan $card.Path
+    $queue = @($plan.ToCopy)
+    Write-SyncLog ("SD card import from {0}: {1} to copy, {2} already on this PC, {3} older than {4} days" -f $card.Path, $queue.Count, $plan.OnPC, $plan.TooOld, $MaxAgeDays)
+    Invoke-Prune
+
+    $copied = 0; $copiedLocked = 0; $failed = 0; $cardLost = $false
+    $script:CopiedBytes = 0
+    $copyStart = Get-Date
+    Set-SyncProgress @{ Phase = 'copying'; Total = $queue.Count; Index = 0; CopyStarted = $copyStart.ToString('o'); CopiedBytes = 0; Downloaded = 0 }
+    $index = 0
+    foreach ($f in $queue) {
+        if (-not (Test-RoomToDownload)) { break }
+        if (-not (Test-Path -LiteralPath $card.Path)) { $cardLost = $true; break }
+        $index++
+        Set-SyncProgress @{ Index = $index; CurrentFile = $f.Name; Partial = "$($f.Local).partial"; CurrentSize = $f.Bytes; SizeApprox = $false
+                            Downloaded = $copied; DownloadedLocked = $copiedLocked; CopiedBytes = $script:CopiedBytes }
+        Write-SyncLog "Importing: $($f.Name)"
+        if (Copy-CardFile $f) {
+            $copied++
+            if ($f.Group -eq 0) { $copiedLocked++ }
+            $script:CopiedBytes += $f.Bytes
+            Add-Seen $f.Key
+        } else {
+            $failed++
+            if (-not (Test-Path -LiteralPath $f.Source)) { $cardLost = $true; Write-SyncLog 'The SD card was removed - stopping.'; break }
+        }
+    }
+    $left = $queue.Count - $copied - $failed
+    if ($left -lt 0) { $left = 0 }
+    $secs = ((Get-Date) - $copyStart).TotalSeconds
+    $avg = 0
+    if ($secs -gt 0 -and $script:CopiedBytes -gt 0) { $avg = [Math]::Round($script:CopiedBytes / $secs) }
+    Set-SyncProgress @{ Phase = 'finishing' }
+    Invoke-Prune
+    Write-SyncLog ("SD card import finished: {0} copied ({1:N0} MB, average {2}), {3} failed, {4} not copied" -f $copied, ($script:CopiedBytes / 1MB), (Format-Rate $avg), $failed, $left)
+    if ($copied -gt 0) { Set-Content -LiteralPath $LastNewFile -Value (Get-Date -Format o) }
+    Set-SyncProgress @{ Phase = 'done'; Downloaded = $copied; DownloadedLocked = $copiedLocked; Backlog = $left; CameraLost = $false
+                        StoppedLowSpace = [bool]$script:StopDownloads; CardLost = $cardLost; CopiedBytes = $script:CopiedBytes; AvgBytesPerSec = $avg }
+    if ($NotifyCopied -and $copied -gt 0) {
+        Send-Notification 'Dashcam card imported' ("Copied {0} clip(s) from the SD card. It's safe to remove the card." -f $copied)
+    }
+    return [pscustomobject]@{ Card = $card.Path; Copied = $copied; CopiedLocked = $copiedLocked; Failed = $failed; NotCopied = $left
+                              CardLost = $cardLost; StoppedLowSpace = [bool]$script:StopDownloads; CopiedBytes = $script:CopiedBytes }
+}
+
 if ($Reorganize) {
     try {
         if ($FolderLayout -ne 'ByDate') {
@@ -1302,12 +1531,34 @@ if ($Reorganize) {
         Invoke-Reorganize | ConvertTo-Json
         exit 0
     } finally {
+        Remove-Item -LiteralPath $YieldFile -Force -ErrorAction SilentlyContinue
+        $mutex.ReleaseMutex()
+        $mutex.Dispose()
+    }
+}
+
+if ($ImportCard) {
+    if ($ImportScan) {
+        Get-CardScan | ConvertTo-Json -Depth 4
+        exit 0
+    }
+    try {
+        $res = Invoke-CardImport
+        $res | ConvertTo-Json -Depth 3
+        if ($res.PSObject.Properties['Error']) { exit 1 }
+        exit 0
+    } finally {
+        Remove-Item -LiteralPath $YieldFile -Force -ErrorAction SilentlyContinue
         $mutex.ReleaseMutex()
         $mutex.Dispose()
     }
 }
 
 try {
+    $script:QuietProgress = $false
+    $prev = Get-ProgressEarly
+    if ($prev -and $prev.PSObject.Properties['Source'] -and $prev.Source -eq 'card' -and $prev.Updated -and
+        ((Get-Date) - [datetime]$prev.Updated).TotalMinutes -lt 15) { $script:QuietProgress = $true }
     Set-SyncProgress @{ Phase = 'checking' }
     if (-not (Test-Path -LiteralPath $DestRoot)) {
         Write-SyncLog "ERROR: Storage not available ($DestRoot) - is the drive plugged in? Skipping sync."
@@ -1324,6 +1575,7 @@ try {
         if ($WatchSeconds -le 0 -or -not (Wait-ForCamera $WatchSeconds)) { exit 0 }
         $script:WaitedForCamera = $true
     }
+    $script:QuietProgress = $false
     Set-SyncProgress @{ Phase = 'listing' }
 
     Write-SyncLog "Camera detected at $CamIP - starting sync (viofo-sync v$ViofoSyncVersion)"
@@ -1357,6 +1609,7 @@ try {
     Set-SyncProgress @{ Phase = 'copying'; Total = $queue.Count; Index = 0; CopyStarted = $copyStart.ToString('o'); CopiedBytes = 0 }
     foreach ($f in $queue) {
         if (-not (Test-RoomToDownload)) { break }
+        if (Test-YieldRequested) { Write-SyncLog 'Stopping for now so another task can run.'; break }
         $index++
         # The clip's size (from the camera) lets the window show "X of Y MB" and time left.
         $currentSize = Get-RemoteLength $f.Url

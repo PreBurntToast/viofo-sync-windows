@@ -20,7 +20,7 @@ Locked/emergency clips are never deleted.
 > that bash script in PowerShell for Windows and adds a few features. If you
 > use macOS or Linux, use the original.
 
-Current version: **1.6.0** ([changelog](CHANGELOG.md)). Tested with a VIOFO
+Current version: **1.7.0** ([changelog](CHANGELOG.md)). Tested with a VIOFO
 A229 Plus. It should also work with other VIOFO cameras that support Wi-Fi
 Station Mode (A229 Pro/Ultra, A329, A139, A119 Mini 2). Reports for other
 models are welcome.
@@ -107,7 +107,8 @@ Set **What to copy** to **Only locked clips and photos** (Settings, or
 `SyncScope = 'Locked'`). Emergency clips, including parking events, and photos
 then reliably reach your PC, and driving clips stay on the SD card until the
 camera records over them. The card holds roughly the last one to two weeks,
-so you can still pull a clip from it after the fact. A lower recording
+so you can still pull a clip from it after the fact: put the card in a card
+reader and use **Import from SD card** (see below). A lower recording
 bitrate in the camera's settings also fits more into each window.
 
 To copy everything, the camera has to stay reachable while it isn't
@@ -199,6 +200,7 @@ Everything is in the Start menu under **VIOFO Sync**:
 | **VIOFO Sync** | Status window: whether the camera is connected, the last sync, clips copied today, clips still waiting on the camera, storage used and free. While a sync runs it shows live progress ("165 of 208 MB (79%) · 2.6 MB/s · 17 s left for this clip · about 6 h for all 287 still to copy") and then the result with the average speed. It has buttons for everything below. |
 | **Open dashcam footage** | Opens the footage folder in File Explorer |
 | **Sync now** | Looks for the camera and copies new clips straight away (progress shows in the status window) |
+| **Import from SD card** | Copies every clip from the camera's SD card in a card reader, into the same folders (also a button in the status window) |
 | **Check setup** | Checks the camera connection, footage folder, automatic sync and sleep settings, with plain-English tips for anything wrong |
 | **Settings** | Settings window: camera address (with **Find camera**), footage folder, folder layout, size/age/free-space limits, incidents folder, notifications and the update check. **Edit settings file...** opens the full file for advanced options. |
 | **View sync log** | Shows exactly what each sync did |
@@ -229,6 +231,35 @@ Installs from before 1.4 keep the camera's own layout (`Movie\`,
 `Movie\RO\`, `Movie\Parking\`, `Photo\`). To switch, choose **By date** in
 Settings. It offers to move your existing footage into date folders (nothing
 is deleted).
+
+### Importing from the SD card
+
+Wi-Fi can't keep up with a full day's driving, but a card reader can copy a
+week of footage in a few minutes.
+
+1. Turn the camera off and take out the SD card.
+2. Put it in a card reader on the PC. Wait for it to show up in File Explorer.
+3. Open **Start → VIOFO Sync → Import from SD card**, or click **Import SD
+   card** in the status window.
+4. VIOFO Sync finds the card and says what it will copy: how many new clips,
+   how big, and what's skipped. Click **Yes**.
+5. Progress shows in the status window. When it says **You can remove the
+   card**, eject the card and put it back in the camera.
+
+What it copies and skips:
+
+- **Copies every clip and photo**, not just locked ones (the **What to copy**
+  setting only applies to Wi-Fi), into the same folders Wi-Fi syncing uses.
+- **Skips** clips already on the PC, clips older than your age limit (they'd
+  be deleted straight away), and clips you deleted on the PC before.
+- **Never changes or deletes anything on the card.** Formatting the card is
+  still done in the camera.
+- Clips it copies aren't downloaded again over Wi-Fi.
+- Your size and age limits apply afterwards as usual. If the card holds more
+  than your size limit, the import warns you first.
+
+The card is found by its `DCIM\Movie` or `DCIM\Photo` folder. Other cards,
+such as a phone's or a camera's, aren't touched.
 
 ### Saving an incident
 
