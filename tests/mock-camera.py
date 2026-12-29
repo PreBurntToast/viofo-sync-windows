@@ -22,6 +22,7 @@ Usage: python3 mock-camera.py ROOT_DIR PORT REQUEST_LOG [N]
 """
 import http.server
 import os
+import socket
 import sys
 import urllib.parse
 
@@ -141,7 +142,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 global file_gets
                 file_gets += 1
                 if MAX_FILE_GETS and file_gets >= MAX_FILE_GETS:
-                    os._exit(0)  # the camera "drives away"
+                    # The camera "drives away". Close gracefully first: on Windows,
+                    # exiting with data still buffered can reset the connection
+                    # and lose the end of this last file.
+                    try:
+                        self.connection.shutdown(socket.SHUT_WR)
+                        self.connection.settimeout(5)
+                        while self.connection.recv(4096):
+                            pass
+                    except OSError:
+                        pass
+                    os._exit(0)
             return
         self.send_response(404)
         self.end_headers()

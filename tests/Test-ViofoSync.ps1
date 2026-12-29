@@ -376,7 +376,8 @@ try {
     Assert (-not (Test-Path (Join-Path $dest4 'Movie')) -and -not (Test-Path (Join-Path $dest4 'Photo'))) 'old camera folders removed once empty'
     Assert (Test-Path (Join-Path $dest4 'notes.MP4')) 'files without a VIOFO-style name left alone'
     $r = Invoke-Sync (Write-Config 0 '' $dest4 $port3) -Extra @('-Reorganize')
-    Assert ($r.ExitCode -eq 1 -and $r.Output -match "Set it to 'ByDate'") 'refuses to reorganize while the camera layout is selected'
+    # (Windows PowerShell 5.1 writes the apostrophes in JSON as \u0027, so match the words.)
+    Assert ($r.ExitCode -eq 1 -and $r.Output -match "Set it to") 'refuses to reorganize while the camera layout is selected'
 
     Write-Host "`nCamera finder"
     $r = Invoke-Sync (Join-Path $work 'no-such-config.psd1') -Extra @('-FindCamera', '-ScanPrefix', '127.0.0', '-ScanPort', "$port3")
