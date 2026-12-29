@@ -1340,14 +1340,15 @@ function Show-StatusWindow {
     $root.Controls.Add($details, 0, 2)
     # Copying is done by the hidden scheduled task, not by this window.
     $footNote = New-Object System.Windows.Forms.Label
-    $footNote.Text = 'Syncing runs in the background on its own. You can close this window at any time; copying carries on.'
+    $footNote.Text = "Syncing runs in the background. It's fine to close this window."
+
     $footNote.Dock = 'Bottom'
     $footNote.AutoSize = $false
     $footNote.Height = 22
     $footNote.ForeColor = $TextMuted
     $footNote.BackColor = $Backdrop
     $footNote.TextAlign = 'MiddleLeft'
-    $footNote.AutoEllipsis = $true
+    $footNote.Padding = New-Object System.Windows.Forms.Padding(0, 2, 0, 0)
 
     $form.Controls.Add($root)
     $form.Controls.Add($buttons)
@@ -1358,6 +1359,11 @@ function Show-StatusWindow {
         $w = [Math]::Max(200, $statusCard.ClientSize.Width - $statusCard.Padding.Horizontal)
         foreach ($l in $banner, $progTitle, $progDetail) { $l.MaximumSize = New-Object System.Drawing.Size($w, 0) }
         $barTrack.Width = $w
+        # The note wraps onto a second line in a narrow window instead of being cut off.
+        $need = [System.Windows.Forms.TextRenderer]::MeasureText($footNote.Text, $footNote.Font,
+            (New-Object System.Drawing.Size([Math]::Max(100, $footNote.ClientSize.Width), 0)),
+            [System.Windows.Forms.TextFormatFlags]::WordBreak).Height
+        $footNote.Height = [Math]::Max(22, $need + 6)
         $vw = [Math]::Max(150, $details.ClientSize.Width - $details.Padding.Horizontal - 180)
         foreach ($v in $rows.Values) { $v.MaximumSize = New-Object System.Drawing.Size($vw, 0) }
         & $drawBar
