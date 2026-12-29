@@ -22,7 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version    = '1.4.1'
+$Version    = '1.5.0'
 $TaskName   = 'VIOFO Sync'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\viofo-sync'
 $ConfigDir  = Join-Path $env:APPDATA 'viofo-sync'

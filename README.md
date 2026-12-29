@@ -20,7 +20,7 @@ Locked/emergency clips are never deleted.
 > that bash script in PowerShell for Windows and adds a few features. If you
 > use macOS or Linux, use the original.
 
-Current version: **1.4.1** ([changelog](CHANGELOG.md)). Tested with a VIOFO
+Current version: **1.5.0** ([changelog](CHANGELOG.md)). Tested with a VIOFO
 A229 Plus. It should also work with other VIOFO cameras that support Wi-Fi
 Station Mode (A229 Pro/Ultra, A329, A139, A119 Mini 2). Reports for other
 models are welcome.
@@ -92,8 +92,26 @@ For longer sync windows, see [Getting more time to sync](#getting-more-time-to-s
 ### Getting more time to sync
 
 With standard firmware, most cameras give you only the drive within Wi-Fi
-range plus the parking-mode delay. That's enough for a few clips each time,
-and everything is caught up over several trips. If you need more:
+range plus the parking-mode delay: a minute or two at home. Do the sums
+before expecting every drive to reach your PC:
+
+- A front and rear camera at top quality records roughly **5 MB/s**, so an
+  hour of driving a day is about **18 GB**.
+- Over the camera's Wi-Fi, copying runs at roughly **2-4 MB/s**, so a two-minute
+  window copies about **0.4 GB**. That's a few percent of the day's driving.
+- While the engine runs, the camera records faster than it can copy. Leaving
+  the car on longer never catches up; the backlog keeps growing.
+
+So with standard firmware, VIOFO Sync is best used for the clips that matter.
+Set **What to copy** to **Only locked clips and photos** (Settings, or
+`SyncScope = 'Locked'`). Emergency clips, including parking events, and photos
+then reliably reach your PC, and driving clips stay on the SD card until the
+camera records over them. The card holds roughly the last one to two weeks,
+so you can still pull a clip from it after the fact. A lower recording
+bitrate in the camera's settings also fits more into each window.
+
+To copy everything, the camera has to stay reachable while it isn't
+recording at full rate:
 
 - **An off-delay module on the hardwire kit's ACC wire.** It keeps the camera
   in driving mode, with Wi-Fi on, for as long as you choose after the engine
@@ -105,8 +123,9 @@ and everything is caught up over several trips. If you need more:
   directly from VIOFO, ask for a build based on the current release, and be
   aware that Wi-Fi then stays on while parked everywhere, and the camera runs
   hotter.
-- **Leave the engine on** for a few minutes after you arrive. It's the simplest
-  option for occasional catch-ups.
+- **Stop recording, then let it sync** (press the camera's record button, or
+  use the VIOFO app). Then the camera isn't adding new clips, so a backlog can
+  actually shrink. Fine for an occasional catch-up.
 
 ## Network security
 
@@ -304,6 +323,7 @@ own loop recording.
 | `CamPort` | `80` | Camera web server port |
 | `DestDir` | (required) | Footage folder: a local drive, an external drive or a `\\server\share` path |
 | `MaxFolderGB` | `0` (installer suggests 500) | Size limit for the footage folder. Oldest unlocked clips are deleted past it. `0` turns it off |
+| `SyncScope` | `'All'` | What to copy: `'All'` (everything, locked first, then newest) or `'Locked'` (only locked clips, including parking events, and photos) |
 | `FolderLayout` | `'ByDate'` (new installs) / `'Camera'` (older installs) | How clips are filed: by date, or in the camera's own layout |
 | `IncidentDir` | `Documents\Dashcam incidents` | Where saved incidents go. Never counted toward the limits or deleted |
 | `CheckForUpdates` | `$false` | Check this project's GitHub releases once a week (never downloads anything) |

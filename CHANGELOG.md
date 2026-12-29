@@ -3,6 +3,26 @@
 All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.5.0 (2026-12-28)
+
+### Added
+
+- **What to copy** setting (Settings window, or `SyncScope` in `config.psd1`).
+  "Only locked clips and photos" copies emergency clips (including parking
+  events) and photos, and leaves driving clips on the camera's SD card. Meant
+  for setups where the camera's Wi-Fi time is far too short to copy every
+  drive. The default is still to copy everything.
+- The status window shows what is being copied, and Check setup lists it.
+
+### Changed
+
+- In locked-only mode, new clips appearing on the camera count as new footage
+  for the "nothing new for N days" notification, so it doesn't fire just
+  because nothing was locked.
+- README: "Getting more time to sync" now gives the rough numbers (recording
+  rate versus Wi-Fi copy rate) and no longer suggests the backlog catches up
+  over a few trips.
+
 ## 1.4.1 (2026-12-28)
 
 Window fixes after reviewing 1.4.0 on Windows.

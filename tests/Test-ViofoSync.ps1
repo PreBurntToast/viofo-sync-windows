@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     End-to-end tests for viofo-sync.ps1 against a simulated camera.
 
@@ -424,6 +424,42 @@ try {
     $fs = [IO.File]::Open((Join-Path $cam6 "DCIM/Movie/$nh"), 'Append'); $fs.Write((New-Object byte[] 3000000), 0, 3000000); $fs.Close()
     $r = Invoke-Sync $cfg6
     Assert ($r.Output -match 'fetching again' -and (Get-Item (Join-Path $dest6 "Movie/$nh")).Length -eq 6000000) 'a grown clip is still fetched again, using the file list size'
+    Write-Host "`nWhat to copy: only locked clips and photos"
+    if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; $server = $null }
+    $cam7 = Join-Path $work 'camera7'
+    $dest7 = Join-Path $work 'footage7'
+    New-Item -ItemType Directory -Force -Path $dest7 | Out-Null
+    $t7 = (Get-Date).AddHours(-3)
+    $lk7 = $t7.ToString('yyyy_MMdd_HHmmss') + '_L001F.MP4'
+    $dr7 = $t7.AddMinutes(1).ToString('yyyy_MMdd_HHmmss') + '_D001F.MP4'
+    $pk7 = $t7.AddMinutes(2).ToString('yyyy_MMdd_HHmmss') + '_P001P.MP4'
+    $ph7 = $t7.AddMinutes(3).ToString('yyyy_MMdd_HHmmss') + '_F001F.JPG'
+    foreach ($rel in @("Movie/RO/$lk7", "Movie/$dr7", "Movie/Parking/$pk7", "Photo/$ph7")) {
+        $full = Join-Path $cam7 "DCIM/$rel"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+        [IO.File]::WriteAllBytes($full, (New-Object byte[] 200000))
+    }
+    $port7 = $port + 7
+    $server = Start-MockCamera $cam7 $port7
+    $cfg7 = Write-Config 0 "    SyncScope = 'Locked'" $dest7 $port7
+    $r = Invoke-Sync $cfg7
+    Assert ($r.ExitCode -eq 0) 'locked-only sync runs'
+    Assert ((Test-Path (Join-Path $dest7 "Movie/RO/$lk7")) -and (Test-Path (Join-Path $dest7 "Photo/$ph7"))) 'locked clip and photo copied'
+    Assert (-not (Test-Path (Join-Path $dest7 "Movie/$dr7")) -and -not (Test-Path (Join-Path $dest7 "Movie/Parking/$pk7"))) 'driving and parking clips left on the camera'
+    Assert ($r.Output -match 'Left 2 driving/parking clip') 'log says what was left on the camera'
+    $lr = Get-LastRun
+    Assert ($lr.Backlog -eq 0) 'left-behind clips are not counted as waiting'
+    $r = Invoke-Sync $cfg7 -Status -Extra @('-StatusJson')
+    Assert ($r.Output -match '"SyncScope"\s*:\s*"Locked"') 'status reports the setting'
+    $newFlag = Join-Path $env:LOCALAPPDATA 'viofo-sync/last-new-footage'
+    Remove-Item -LiteralPath $newFlag -Force -ErrorAction SilentlyContinue
+    $dr7b = $t7.AddMinutes(5).ToString('yyyy_MMdd_HHmmss') + '_D002F.MP4'
+    [IO.File]::WriteAllBytes((Join-Path $cam7 "DCIM/Movie/$dr7b"), (New-Object byte[] 200000))
+    $r = Invoke-Sync $cfg7
+    Assert (Test-Path -LiteralPath $newFlag) 'new driving clips on the camera keep the "nothing new" notice quiet'
+    $cfg7b = Write-Config 0 "    SyncScope = 'Everything'" $dest7 $port7
+    $r = Invoke-Sync $cfg7b
+    Assert (Test-Path (Join-Path $dest7 "Movie/$dr7")) 'an unknown value falls back to copying everything'
 }
 finally {
     if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }

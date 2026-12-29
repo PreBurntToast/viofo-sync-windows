@@ -378,7 +378,7 @@ function Show-CheckWindow($Owner = $null) {
 # Writes a settings hashtable as a .psd1 file that Import-PowerShellDataFile
 # can read. Only plain values are written: strings, numbers, booleans, arrays.
 function ConvertTo-Psd1Text($Settings) {
-    $order = @('CamIP', 'CamPort', 'DestDir', 'FolderLayout', 'MaxFolderGB', 'MaxAgeDays', 'MinFreeGB', 'TargetFreeGB',
+    $order = @('CamIP', 'CamPort', 'DestDir', 'SyncScope', 'FolderLayout', 'MaxFolderGB', 'MaxAgeDays', 'MinFreeGB', 'TargetFreeGB',
                'IncidentDir', 'StaleDays', 'NotifyCopied', 'NotifyIncomplete', 'NotifyStale', 'CheckForUpdates',
                'PruneExtensions', 'DownloadExtensions', 'MaxFileGB', 'ReserveGB', 'VerifyNewest')
     $keys = @($order | Where-Object { $Settings.ContainsKey($_) }) + @($Settings.Keys | Where-Object { $order -notcontains $_ } | Sort-Object)
@@ -530,6 +530,24 @@ function Show-SettingsWindow($Owner = $null, $ConfigOverride = $null, [string]$S
     $destFlow.Controls.AddRange(@($destText, $destBrowse))
     & $addRow 'Footage folder' $destFlow
 
+    # What to copy
+    $scopeFlow = & $newFlow
+    $scopeFlow.FlowDirection = 'TopDown'
+    $scopeFlow.WrapContents = $false
+    $scopeAll = New-Object System.Windows.Forms.RadioButton
+    $scopeAll.Text = 'Everything, locked clips first, then the newest'
+    $scopeAll.AutoSize = $true
+    $scopeLocked = New-Object System.Windows.Forms.RadioButton
+    $scopeLocked.Text = 'Only locked clips and photos'
+    $scopeLocked.AutoSize = $true
+    if ([string](& $get 'SyncScope' 'All') -eq 'Locked') { $scopeLocked.Checked = $true } else { $scopeAll.Checked = $true }
+    $scopeNote = & $newNote ('Choose "only locked" if your camera''s Wi-Fi time is too short to copy every drive. ' +
+        'Driving clips then stay on the SD card until the camera records over them.')
+    $scopeNote.MaximumSize = New-Object System.Drawing.Size(400, 0)
+    $scopeNote.Margin = New-Object System.Windows.Forms.Padding(18, 0, 0, 4)
+    $scopeFlow.Controls.AddRange(@($scopeAll, $scopeLocked, $scopeNote))
+    & $addRow 'What to copy' $scopeFlow
+
     # Layout
     $layoutFlow = & $newFlow
     $layoutFlow.FlowDirection = 'TopDown'
@@ -653,6 +671,7 @@ function Show-SettingsWindow($Owner = $null, $ConfigOverride = $null, [string]$S
         $oldDest = [string](& $get 'DestDir' '')
         $settings['CamIP'] = $ip
         $settings['DestDir'] = $dest
+        if ($scopeLocked.Checked) { $settings['SyncScope'] = 'Locked' } else { $settings['SyncScope'] = 'All' }
         if ($byDate.Checked) { $settings['FolderLayout'] = 'ByDate' } else { $settings['FolderLayout'] = 'Camera' }
         $settings['MaxFolderGB'] = [int]$maxGb.Value
         $settings['MaxAgeDays'] = [int]$maxAge.Value
@@ -1290,7 +1309,7 @@ function Show-StatusWindow {
     [void]$details.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
     [void]$details.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
     $rows = [ordered]@{}
-    foreach ($name in 'Camera', 'Automatic sync', 'Last sync', 'Waiting on camera', 'Copied today', 'Footage', 'Keeping', 'Free space', 'Newest clip') {
+    foreach ($name in 'Camera', 'Automatic sync', 'Copying', 'Last sync', 'Waiting on camera', 'Copied today', 'Footage', 'Keeping', 'Free space', 'Newest clip') {
         $k = New-Object System.Windows.Forms.Label
         $k.Text = $name
         $k.ForeColor = $TextMuted
@@ -1449,6 +1468,11 @@ function Show-StatusWindow {
             $rows['Copied today'].Text = '0 clips'
         }
 
+        if ($st.PSObject.Properties['SyncScope'] -and $st.SyncScope -eq 'Locked') {
+            $rows['Copying'].Text = 'Locked clips and photos only - driving clips stay on the camera'
+        } else {
+            $rows['Copying'].Text = 'Everything, locked clips first'
+        }
         $limit = ''
         if ($st.MaxFolderGB -gt 0) { $limit = (' of {0} GB limit' -f $st.MaxFolderGB) }
         $rows['Footage'].Text = ('{0} clips, {1}{2} ({3} locked)' -f $st.ClipCount, (Format-Size $st.FootageBytes), $limit, $st.LockedCount)
@@ -1582,7 +1606,7 @@ $script:SampleStatus = @'
 { "Version": "9.9.9", "CamIP": "192.0.2.10", "CamPort": 80, "CameraOnline": false, "DestDir": "C:\\Footage",
   "StorageAvailable": true, "FreeBytes": 107374182400, "ClipCount": 42, "LockedCount": 3, "FootageBytes": 21474836480,
   "OtherVideos": 0, "NewestClip": "2026_1228_101500_0001F.MP4", "NewestClipTime": "2026-12-28T10:15:00",
-  "MaxFolderGB": 500, "MaxAgeDays": 30, "MinFreeGB": 20,
+  "MaxFolderGB": 500, "MaxAgeDays": 30, "MinFreeGB": 20, "SyncScope": "Locked",
   "LastRun": { "Time": "2026-12-28T10:20:00", "Seconds": 95, "Downloaded": 6, "DownloadedLocked": 1, "Failed": 1,
                "Backlog": 14, "CameraLost": true, "StoppedLowSpace": false, "TodayDate": "2000-01-01", "TodayCopied": 6,
                "CopiedBytes": 1258291200, "AvgBytesPerSec": 9856614 } }
@@ -1607,6 +1631,7 @@ function Invoke-SelfTest {
     if ($st['Last sync'] -notmatch 'copied 6 clip\(s\) \(1 locked\) at 9\.4 MB/s average') { $failures += "last sync: $($st['Last sync'])" }
     if ($st['Waiting on camera'] -notmatch '^14 clip') { $failures += "waiting: $($st['Waiting on camera'])" }
     if ($st['Footage'] -notmatch '42 clips, 20\.0 GB of 500 GB limit \(3 locked\)') { $failures += "footage: $($st['Footage'])" }
+    if ($st['Copying'] -notmatch '^Locked clips and photos only') { $failures += "copying: $($st['Copying'])" }
     if ($st['Keeping'] -notmatch '30 days or 500 GB') { $failures += "keeping: $($st['Keeping'])" }
     if ($st['Camera'] -notmatch 'Not reachable at 192\.0\.2\.10') { $failures += "camera: $($st['Camera'])" }
     if ($st['Copied today'] -ne '0 clip(s)') { $failures += "today: $($st['Copied today'])" }

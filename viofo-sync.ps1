@@ -56,7 +56,7 @@ param(
     [string]$ConfigPath
 )
 
-$ViofoSyncVersion = '1.4.1'
+$ViofoSyncVersion = '1.5.0'
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -190,6 +190,11 @@ if (@('ByDate', 'Camera') -notcontains $FolderLayout) { $FolderLayout = 'Camera'
 $IncidentDir     = [string](Get-Setting 'IncidentDir' ' ')
 $IncidentDir     = $IncidentDir.Trim()
 $CheckForUpdates = [bool](Get-Setting 'CheckForUpdates' $false)
+# What to copy: 'All' (everything, locked first then newest) or 'Locked'
+# (only locked/emergency clips - including parking events - and photos; for
+# short sync windows that can't keep up with all driving footage).
+$SyncScope       = [string](Get-Setting 'SyncScope' 'All')
+if (@('All', 'Locked') -notcontains $SyncScope) { $SyncScope = 'All' }
 
 # Only plain media files are ever downloaded. File types that Windows or
 # Explorer can act on just by being in a folder (shortcuts, desktop.ini, ...)
@@ -240,6 +245,7 @@ $LogFile     = Join-Path $StateDir 'sync.log'
 $StaleMarker = Join-Path $StateDir 'stale-notified'
 $SeenFile    = Join-Path $StateDir 'downloaded.txt'   # camera paths already copied
 $LastNewFile = Join-Path $StateDir 'last-new-footage' # touched whenever a clip is downloaded
+$NewestFile  = Join-Path $StateDir 'newest-on-camera' # newest clip name the camera listed (locked-only mode)
 $AgePruneMarker = Join-Path $StateDir 'last-age-prune'
 $LastRunFile = Join-Path $StateDir 'last-run.json'      # summary of the last sync, for the status window
 $ProgressFile = Join-Path $StateDir 'progress.json'     # what the current/last run is doing, for live progress
@@ -516,6 +522,7 @@ function Get-StatusObject([bool]$CheckCamera) {
         FolderLayout     = $FolderLayout
         IncidentDir      = $IncidentDir
         CheckForUpdates  = $CheckForUpdates
+        SyncScope        = $SyncScope
         Update           = Get-UpdateInfoEarly
     }
 }
@@ -626,6 +633,13 @@ function Invoke-SetupCheck {
         } elseif ($sleep) {
             $results.Add((New-CheckResult 'PC sleep' 'OK' 'Never sleeps when plugged in.'))
         }
+    }
+
+    # What to copy
+    if ($SyncScope -eq 'Locked') {
+        $results.Add((New-CheckResult 'What to copy' 'Info' 'Only locked clips and photos. Driving clips stay on the camera (change in Settings).'))
+    } else {
+        $results.Add((New-CheckResult 'What to copy' 'Info' 'Everything: locked clips first, then the newest.'))
     }
 
     # Updates (opt-in)
@@ -894,6 +908,8 @@ $FloorBytes   = [Math]::Max($MinFreeGB, $ReserveGB) * 1GB
 $script:StopDownloads = $false
 $script:SkippedTypes = 0
 $script:SkippedOld = 0
+$script:SkippedScope = 0
+$script:NewestName = ''
 
 # Called before every download so the drive can never be filled: if free space
 # is below max(MinFreeGB, ReserveGB), delete old clips (if allowed) and stop
@@ -1064,6 +1080,7 @@ function Get-DownloadQueue($Files) {
         $recent = @($folder.Group | Sort-Object Name -Descending | Select-Object -First $VerifyNewest | ForEach-Object { $_.Name })
         foreach ($f in $folder.Group) {
             [void]$script:OnCamera.Add($f.Key)
+            if ($f.Name -gt $script:NewestName) { $script:NewestName = $f.Name }
             if (Test-Path -LiteralPath $f.Local) {
                 Add-Seen $f.Key
                 if ($recent -contains $f.Name) {
@@ -1080,6 +1097,10 @@ function Get-DownloadQueue($Files) {
                 continue
             }
             if ($script:Seen.Contains($f.Key)) { continue }   # copied before, since deleted on the PC
+            if ($SyncScope -eq 'Locked' -and $f.Group -ne 0 -and $f.Group -ne 3) {
+                $script:SkippedScope++
+                continue   # driving/parking clip: left on the camera's SD card
+            }
             if ($null -ne $cutoff -and $f.Group -ne 0 -and $f.Time -ne [datetime]::MinValue -and
                 $f.Time -lt $cutoff -and $f.Group -ne 3) {
                 $script:SkippedOld++
@@ -1291,6 +1312,9 @@ try {
     if ($script:CopiedBytes -gt 0) {
         Write-SyncLog ("Copied {0:N0} MB, average {1}" -f ($script:CopiedBytes / 1MB), (Format-Rate $avgBps))
     }
+    if ($script:SkippedScope -gt 0) {
+        Write-SyncLog ("Left {0} driving/parking clip(s) on the camera (What to copy: locked clips and photos only)" -f $script:SkippedScope)
+    }
     if ($script:SkippedOld -gt 0) {
         Write-SyncLog ("Skipped {0} clip(s) on the camera older than MaxAgeDays ({1})" -f $script:SkippedOld, $MaxAgeDays)
     }
@@ -1298,6 +1322,17 @@ try {
         Write-SyncLog ("Ignored {0} file(s) on the camera that are not in DownloadExtensions" -f $script:SkippedTypes)
     }
     if ($script:Downloaded -gt 0) { Set-Content -LiteralPath $LastNewFile -Value (Get-Date -Format o) }
+    elseif ($SyncScope -eq 'Locked' -and $script:NewestName) {
+        # Locked-only mode copies nothing on most days. New clips on the camera
+        # still show it is recording and reachable, so they count as new footage
+        # for the "nothing new for N days" notice.
+        $prevNewest = ''
+        if (Test-Path -LiteralPath $NewestFile) { $prevNewest = [string](Get-Content -LiteralPath $NewestFile -TotalCount 1) }
+        if ($script:NewestName -ne $prevNewest) {
+            Set-Content -LiteralPath $NewestFile -Value $script:NewestName
+            Set-Content -LiteralPath $LastNewFile -Value (Get-Date -Format o)
+        }
+    }
 
     # Forget clips the camera has already looped over, so the list stays small.
     if (-not $script:ListingFailed -and $script:OnCamera.Count -gt 0) {
@@ -1321,6 +1356,7 @@ try {
         StoppedLowSpace  = [bool]$script:StopDownloads
         SkippedOld       = $script:SkippedOld
         SkippedTypes     = $script:SkippedTypes
+        SkippedScope     = $script:SkippedScope
         TodayDate        = $today
         TodayCopied      = $todayCopied
         CopiedBytes      = $script:CopiedBytes

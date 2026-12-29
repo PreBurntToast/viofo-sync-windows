@@ -22,6 +22,14 @@
     # Settings > "By date" can move existing footage into date folders.
     FolderLayout = 'ByDate'
 
+    # What to copy from the camera:
+    #   'All'    - everything: locked clips first, then the newest (default)
+    #   'Locked' - only locked (emergency) clips, including parking events, and
+    #              photos. Driving clips stay on the camera's SD card until it
+    #              records over them. Use this when the camera's Wi-Fi time is
+    #              too short to copy every drive.
+    SyncScope = 'All'
+
     # Where "Save as dashcam incident" (File Explorer right-click) puts copies.
     # Incidents are never counted toward the limits or deleted.
     IncidentDir = 'C:\Users\you\Documents\Dashcam incidents'
