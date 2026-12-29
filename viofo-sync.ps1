@@ -31,7 +31,8 @@
     photo (not just locked ones) newer than MaxAgeDays, skipping what is
     already on the PC. Never changes or deletes anything on the card.
     -CardPath picks the card (default: find it). -ImportScan only reports what
-    would be copied, as JSON.
+    would be copied, as JSON. Clips copied before and since deleted on the PC
+    are skipped unless -ImportDeleted is given.
 
 .PARAMETER FindCamera
     Search this PC's local networks (and the configured camera's network) for
@@ -62,6 +63,7 @@ param(
     [switch]$ImportCard,        # copy clips from a VIOFO SD card in a card reader
     [switch]$ImportScan,        # with -ImportCard: only report what would be copied (JSON)
     [string]$CardPath,          # with -ImportCard: the card's drive or folder (default: find it)
+    [switch]$ImportDeleted,     # with -ImportCard: also copy clips that were deleted on the PC before
     [string[]]$ScanPrefix,      # -FindCamera: extra /24 networks to scan, e.g. 192.168.10
     [int]$ScanPort = 0,         # -FindCamera: port to try (default: CamPort or 80)
     [string]$ConfigPath
@@ -1404,15 +1406,15 @@ function Get-CardPlan([string]$Root) {
     $files = @(Get-CardFiles (Join-Path $Root 'DCIM') '/DCIM' $DestDir)
     $cutoff = $null
     if ($MaxAgeDays -gt 0) { $cutoff = (Get-Date).AddDays(-$MaxAgeDays) }
-    $plan = [pscustomobject]@{ Root = $Root; ToCopy = @(); OnPC = 0; DeletedOnPC = 0; TooOld = 0; TooBig = 0; Total = $files.Count }
+    $plan = [pscustomobject]@{ Root = $Root; ToCopy = @(); OnPC = 0; DeletedOnPC = 0; DeletedBytes = [int64]0; TooOld = 0; TooBig = 0; Total = $files.Count }
     $copy = New-Object System.Collections.Generic.List[object]
     foreach ($f in $files) {
         if ($null -ne $cutoff -and $f.Group -ne 0 -and $f.Time -lt $cutoff) { $plan.TooOld++; continue }
         if ($f.Bytes -gt $MaxFileBytes) { $plan.TooBig++; continue }
         if (Test-Path -LiteralPath $f.Local) {
             if ((Get-Item -LiteralPath $f.Local).Length -ge $f.Bytes) { $plan.OnPC++; continue }
-        } elseif ($script:Seen.Contains($f.Key)) {
-            $plan.DeletedOnPC++; continue
+        } elseif ($script:Seen.Contains($f.Key) -and -not $ImportDeleted) {
+            $plan.DeletedOnPC++; $plan.DeletedBytes += $f.Bytes; continue
         }
         $copy.Add($f)
     }
@@ -1431,7 +1433,7 @@ function Get-CardScan {
             Path = $c.Path; Label = $c.Label; Files = $plan.Total
             New = @($plan.ToCopy).Count; NewBytes = $newBytes
             NewLocked = @($plan.ToCopy | Where-Object { $_.Group -eq 0 }).Count
-            OnPC = $plan.OnPC; DeletedOnPC = $plan.DeletedOnPC; TooOld = $plan.TooOld; TooBig = $plan.TooBig
+            OnPC = $plan.OnPC; DeletedOnPC = $plan.DeletedOnPC; DeletedBytes = $plan.DeletedBytes; TooOld = $plan.TooOld; TooBig = $plan.TooBig
             FreeBytes = Get-FreeBytes $DestRoot; MaxFolderGB = $MaxFolderGB; MaxAgeDays = $MaxAgeDays
         }
     }

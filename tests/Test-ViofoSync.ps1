@@ -587,6 +587,9 @@ try {
     $r = Invoke-Sync $cfg10 -Extra @('-ImportCard', '-ImportScan', '-CardPath', $card)
     $c0 = @(($r.Output.Substring($r.Output.IndexOf('{')) | ConvertFrom-Json).Cards)[0]
     Assert ($c0.New -eq 0 -and $c0.DeletedOnPC -eq 1) 'a clip you deleted on the PC is not imported again'
+    Assert ($c0.DeletedBytes -eq 300000) 'scan reports the size of the deleted clips'
+    $r = Invoke-Sync $cfg10 -Extra @('-ImportCard', '-CardPath', $card, '-ImportDeleted')
+    Assert ((Test-Path (Join-Path $dest10 "$day/Parking/$cPark")) -and $r.Output -match '"Copied":\s*1') '-ImportDeleted copies deleted clips again'
 
     Write-Host "`nImport after a card was imported: Wi-Fi sync skips the same clips"
     $cam11 = Join-Path $work 'camera11'

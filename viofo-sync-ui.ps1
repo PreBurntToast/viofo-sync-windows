@@ -1254,10 +1254,24 @@ function Get-ProgressView($P, [long]$PartialBytes, $ClickTime, [datetime]$Now = 
 function Get-ImportPrompt($Card) {
     $where = $Card.Path
     if ($Card.Label) { $where = "$($Card.Path) ($($Card.Label))" }
+    $deleted = 0
+    if ($Card.PSObject.Properties['DeletedOnPC']) { $deleted = [int]$Card.DeletedOnPC }
+    if ($Card.New -eq 0 -and $deleted -gt 0) {
+        # Clips copied before and since deleted on the PC are normally left
+        # alone, so cleaning up doesn't bring them back. Offer them anyway.
+        $size = ''
+        if ($Card.PSObject.Properties['DeletedBytes'] -and $Card.DeletedBytes -gt 0) { $size = ", $(Format-Size $Card.DeletedBytes)" }
+        $lines = @("Found the dashcam card on $where.", '',
+                   ('{0} clip(s){1} on the card were copied to this PC before and have since been deleted here, so they are normally skipped.' -f $deleted, $size))
+        if ($Card.OnPC -gt 0) { $lines += ('{0} other clip(s) are already on this PC.' -f $Card.OnPC) }
+        $lines += ''
+        $lines += 'Copy the deleted clips again? Nothing on the card is changed or deleted.'
+        return [pscustomobject]@{ Text = ($lines -join "`n"); Ask = $true; IncludeDeleted = $true }
+    }
     if ($Card.New -eq 0) {
         $text = "Found the dashcam card on $where.`n`nEverything on it is already on this PC"
         if ($Card.TooOld -gt 0) { $text += (", apart from {0} clip(s) older than your {1}-day limit" -f $Card.TooOld, $Card.MaxAgeDays) }
-        return [pscustomobject]@{ Text = $text + '.'; Ask = $false }
+        return [pscustomobject]@{ Text = $text + '.'; Ask = $false; IncludeDeleted = $false }
     }
     $lines = @("Found the dashcam card on $where.", '')
     $locked = ''
@@ -1265,7 +1279,7 @@ function Get-ImportPrompt($Card) {
     $lines += ('New to copy: {0} clip(s){1}, {2}' -f $Card.New, $locked, (Format-Size $Card.NewBytes))
     if ($Card.OnPC -gt 0) { $lines += ('Already on this PC: {0}' -f $Card.OnPC) }
     if ($Card.TooOld -gt 0) { $lines += ('Older than your {0}-day limit (skipped): {1}' -f $Card.MaxAgeDays, $Card.TooOld) }
-    if ($Card.DeletedOnPC -gt 0) { $lines += ('Deleted on this PC before (skipped): {0}' -f $Card.DeletedOnPC) }
+    if ($deleted -gt 0) { $lines += ('Deleted on this PC before (skipped; import again afterwards to get them back): {0}' -f $deleted) }
     if ($Card.MaxFolderGB -gt 0 -and $Card.NewBytes -gt ($Card.MaxFolderGB * 1GB)) {
         $lines += ''
         $lines += ('That is more than your {0} GB size limit, so the oldest clips will be deleted again afterwards.' -f $Card.MaxFolderGB)
@@ -1276,7 +1290,7 @@ function Get-ImportPrompt($Card) {
     }
     $lines += ''
     $lines += 'Copy them now? Nothing on the card is changed or deleted. Keep the card in until it says it has finished.'
-    return [pscustomobject]@{ Text = ($lines -join "`n"); Ask = $true }
+    return [pscustomobject]@{ Text = ($lines -join "`n"); Ask = $true; IncludeDeleted = $false }
 }
 
 # Scans for a card, asks, then starts the import in the background.
@@ -1302,6 +1316,7 @@ function Start-CardImport([scriptblock]$OnStarted) {
         if ($answer -ne 'Yes') { return }
         $cardArg = ([string]$cards[0].Path).TrimEnd('\')
         $argLine = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -ImportCard -CardPath "{1}"' -f $Engine, $cardArg
+        if ($prompt.IncludeDeleted) { $argLine += ' -ImportDeleted' }
         Start-Process -FilePath $PsExe -ArgumentList $argLine -WindowStyle Hidden
         if ($script:ImportOnStarted) { & $script:ImportOnStarted }
     }
@@ -1869,6 +1884,9 @@ function Invoke-SelfTest {
     if (-not $ip.Ask -or $ip.Text -notmatch 'E:\\ \(VIOFO\)' -or $ip.Text -notmatch 'New to copy: 214 clip\(s\) \(2 locked\), 36\.1 GB' -or
         $ip.Text -notmatch 'Already on this PC: 21' -or $ip.Text -notmatch '30-day limit \(skipped\): 60' -or $ip.Text -notmatch 'Nothing on the card is changed') { $failures += "import prompt: $($ip.Text)" }
     $card.New = 0
+    $ip = Get-ImportPrompt $card
+    if (-not $ip.Ask -or -not $ip.IncludeDeleted -or $ip.Text -notmatch '3 clip\(s\) on the card were copied to this PC before' -or $ip.Text -notmatch 'Copy the deleted clips again\?') { $failures += "import prompt (only deleted clips): $($ip.Text)" }
+    $card.DeletedOnPC = 0
     $ip = Get-ImportPrompt $card
     if ($ip.Ask -or $ip.Text -notmatch 'already on this PC') { $failures += "import prompt (nothing new): $($ip.Text)" }
     $now2 = [datetime]'2026-12-28T20:00:30'

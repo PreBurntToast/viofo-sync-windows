@@ -251,7 +251,9 @@ What it copies and skips:
 - **Copies every clip and photo**, not just locked ones (the **What to copy**
   setting only applies to Wi-Fi), into the same folders Wi-Fi syncing uses.
 - **Skips** clips already on the PC, clips older than your age limit (they'd
-  be deleted straight away), and clips you deleted on the PC before.
+  be deleted straight away), and clips you deleted on the PC before, so
+  cleaning up doesn't bring them back. If those are all that's left on the
+  card, it offers to copy them again.
 - **Never changes or deletes anything on the card.** Formatting the card is
   still done in the camera.
 - Clips it copies aren't downloaded again over Wi-Fi.

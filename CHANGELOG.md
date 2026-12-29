@@ -13,7 +13,8 @@ All notable changes to this project are listed here. Versions follow
   same folders as Wi-Fi syncing, with progress in the status window. Skips
   clips already on the PC, clips older than the age limit, and clips deleted
   on the PC before. Never changes or deletes anything on the card. Clips it
-  copies aren't downloaded again over Wi-Fi.
+  copies aren't downloaded again over Wi-Fi. If the only clips left are ones
+  deleted on the PC before, it offers to copy those again (`-ImportDeleted`).
 
 ### Changed
 
