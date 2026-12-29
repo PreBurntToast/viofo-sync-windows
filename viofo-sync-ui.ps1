@@ -1642,7 +1642,7 @@ function Show-StatusWindow([switch]$StartImport) {
         }
     }
 
-    $startImport = {
+    $runImport = {
         $importButton.Enabled = $false
         Start-CardImport {
             $ui.Click = Get-Date
@@ -1659,7 +1659,7 @@ function Show-StatusWindow([switch]$StartImport) {
         [void](Start-SyncNow)
         & $showProgress
     } -Primary
-    $importButton   = New-Button 'Import SD card' { & $startImport }
+    $importButton   = New-Button 'Import SD card' { & $runImport }
     $openButton     = New-Button 'Open footage' { Invoke-OpenFootage }
     $checkButton    = New-Button 'Check setup' { Show-CheckWindow $form }
     $settingsButton = New-Button 'Settings' { Show-SettingsWindow $form; & $refresh }
@@ -1717,7 +1717,7 @@ function Show-StatusWindow([switch]$StartImport) {
     $auto.Add_Tick({ if (-not $ui.WasActive) { & $refresh } })
     $form.Add_Shown({
         & $relayout; & $refresh; & $showProgress; $poll.Start(); $auto.Start()
-        if ($StartImport) { & $startImport }
+        if ($StartImport) { & $runImport }
     })
     $form.Add_FormClosed({ $poll.Stop(); $poll.Dispose(); $auto.Stop(); $auto.Dispose(); $anim.Stop(); $anim.Dispose() })
     [void]$form.ShowDialog()

@@ -26,6 +26,9 @@ jobs:
             if ($errors) { $errors; $bad++ }
           }
           if ($bad) { exit 1 }
+      - name: Check for variables that overwrite a parameter
+        shell: powershell
+        run: .\tests\Find-ParamClash.ps1
       - name: Windows self-test - status, Check setup, Settings and incident windows (Windows PowerShell 5.1)
         shell: powershell
         run: |

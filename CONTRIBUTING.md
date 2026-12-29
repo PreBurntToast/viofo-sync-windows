@@ -33,6 +33,10 @@ file-size cap, the low-disk stop and offline behaviour.
 powershell -ExecutionPolicy Bypass -File .\tests\Test-ViofoSync.ps1
 ```
 
+`tests/Find-ParamClash.ps1` is a quick static check (no camera needed) for
+a variable that accidentally overwrites a function parameter: PowerShell
+names are case-insensitive, so `$runIt = { ... }` breaks a `[switch]$RunIt`.
+
 GitHub Actions runs the same tests on Windows for every push, in both
 Windows PowerShell 5.1 and PowerShell 7. It also runs
 `viofo-sync-ui.ps1 -Action SelfTest`, which builds the status, Check setup,
